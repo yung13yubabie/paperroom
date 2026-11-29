@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExeSha256,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
     [switch]$RequireEditableImage,
-    [switch]$RequireDraftPreview
+    [switch]$RequireDraftPreview,
+    [switch]$RequireWorkspaceChrome
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -38,6 +39,8 @@ public static class PaperroomImagePasteGui {
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect region);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int width, int height, bool repaint);
     [DllImport("user32.dll")] private static extern uint CountClipboardFormats();
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint format);
@@ -231,6 +234,37 @@ function Assert-FixturePixels($Pixels,[string]$Phase) {
     }
 }
 
+
+function Assert-WorkspaceChrome {
+    $dpi = [PaperroomImagePasteGui]::GetDpiForWindow($window)
+    if ($dpi -lt 96) { throw 'Cannot determine the actual Paperroom DPI.' }
+    $null = [PaperroomImagePasteGui]::ShowWindow($window,9)
+    $height = [int](620 * $dpi / 96)
+    $wide = [int](1240 * $dpi / 96)
+    $narrow = [int](940 * $dpi / 96)
+    if (![PaperroomImagePasteGui]::MoveWindow($window,0,0,$wide,$height,$true)) { throw 'Cannot set a wide test window.' }
+    $toggle = Control 124
+    $panel = Control 128
+    if ([PaperroomImagePasteGui]::IsWindowVisible($panel)) { throw 'Information panel should start collapsed.' }
+    $null = Wait-For 'information button in wide layout' { [PaperroomImagePasteGui]::IsWindowVisible($toggle) }
+    [PaperroomImagePasteGui]::Send($toggle,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero) # BM_CLICK, native button
+    $null = Wait-For 'visible information panel' { [PaperroomImagePasteGui]::IsWindowVisible($panel) }
+    $previewRect = New-Object PaperroomImagePasteGui+Rect
+    $panelRect = New-Object PaperroomImagePasteGui+Rect
+    if (![PaperroomImagePasteGui]::GetWindowRect($preview,[ref]$previewRect) -or
+        ![PaperroomImagePasteGui]::GetWindowRect($panel,[ref]$panelRect) -or $previewRect.Right -ge $panelRect.Left) {
+        throw 'Note reading pane overlaps the information panel.'
+    }
+    if (![PaperroomImagePasteGui]::MoveWindow($window,0,0,$narrow,$height,$true)) { throw 'Cannot set a narrow test window.' }
+    $null = Wait-For 'panel hidden at narrow width' { ![PaperroomImagePasteGui]::IsWindowVisible($panel) }
+    if (![PaperroomImagePasteGui]::MoveWindow($window,0,0,$wide,$height,$true)) { throw 'Cannot re-expand the test window.' }
+    $null = Wait-For 'expanded layout restores opted-in panel' { [PaperroomImagePasteGui]::IsWindowVisible($panel) }
+    [PaperroomImagePasteGui]::Send($toggle,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+    $null = Wait-For 'information panel closes on user toggle' { ![PaperroomImagePasteGui]::IsWindowVisible($panel) }
+    $null = [PaperroomImagePasteGui]::ShowWindow($window,3)
+    Write-Host 'Real native note-information button, panel geometry, and narrow-to-wide restoration verified.'
+}
+
 $exePath = (Resolve-Path -LiteralPath $Exe).ProviderPath
 if ((Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash -ine $ExeSha256) { throw 'EXE SHA-256 mismatch.' }
 $evidence = [IO.Path]::GetFullPath($EvidenceDirectory)
@@ -250,6 +284,7 @@ try {
     Start-Notebook
     $preview = Control 121
     $null = Wait-For 'initial seed note in reading mode' { [PaperroomImagePasteGui]::IsWindowVisible($preview) }
+    if ($RequireWorkspaceChrome) { Assert-WorkspaceChrome }
     $baseline = Measure-VisibleFixture $preview '01-before-edit'
     if ($baseline.magenta -ne 0 -or $baseline.green -ne 0) { throw 'Unexpected fixture colors in the baseline reading pane.' }
 
@@ -313,6 +348,7 @@ try {
     [ordered]@{
         exeSha256=$ExeSha256.ToLowerInvariant()
         clipboard='real CF_DIB and real Ctrl+V'
+        workspaceChromeVerified=[bool]$RequireWorkspaceChrome
         readingPixelsVerified=$true
         restartPixelsVerified=$true
         draftPreviewPixelsVerified=($null -ne $draft)

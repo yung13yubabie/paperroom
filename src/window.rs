@@ -2,6 +2,8 @@ use crate::archive;
 
 #[path = "popup_ui.rs"]
 mod popup_ui;
+#[path = "note_workspace_ui.rs"]
+mod note_workspace_ui;
 use crate::reading_layout as reading;
 
 #[path = "typed_property_ui.rs"]
@@ -102,6 +104,13 @@ const BOARD: u16 = 119;
 const LINKS: u16 = 120;
 const PREVIEW: u16 = 121;
 const COMPARE: u16 = 122;
+const NOTE_DETAILS: u16 = 124;
+const NOTE_BACKLINKS: u16 = 125;
+const NOTE_OPEN_BACKLINK: u16 = 126;
+const NOTE_DETAILS_PROPERTIES: u16 = 127;
+const DETAILS_HEADING: u16 = 128;
+const DETAILS_LINK_HEADING: u16 = 130;
+const NAV_HEADING: u16 = 131;
 const WM_OPEN_TREE_NOTE: u32 = WM_APP + 1;
 const SAVE_TIMER: usize = 1;
 
@@ -119,12 +128,12 @@ const fn color(r: u32, g: u32, b: u32) -> u32 {
     r | (g << 8) | (b << 16)
 }
 const PAPER: u32 = color(255, 255, 255);
-const SIDEBAR: u32 = color(244, 247, 245);
-const INK: u32 = color(27, 42, 37);
-const SOFT: u32 = color(81, 103, 92);
-const TEAL: u32 = color(23, 98, 78);
-const MINT: u32 = color(221, 237, 226);
-const LINE: u32 = color(220, 229, 224);
+const SIDEBAR: u32 = color(241, 245, 248);
+const INK: u32 = color(28, 42, 55);
+const SOFT: u32 = color(75, 94, 109);
+const TEAL: u32 = color(20, 92, 86);
+const MINT: u32 = color(218, 237, 234);
+const LINE: u32 = color(215, 225, 232);
 const AMBER: u32 = color(151, 63, 33);
 
 #[derive(Default)]
@@ -151,6 +160,13 @@ struct Widgets {
     side_status: HWND,
     board: HWND,
     links: HWND,
+    details: HWND,
+    backlinks: HWND,
+    details_heading: HWND,
+    details_link_heading: HWND,
+    open_backlink: HWND,
+    details_properties: HWND,
+    nav_heading: HWND,
 }
 
 struct App {
@@ -172,6 +188,7 @@ struct App {
     fonts: Vec<HFONT>,
     brushes: [HBRUSH; 2],
     extras: Extras,
+    note_workspace: note_workspace_ui::NoteWorkspace,
 }
 
 #[derive(Clone, Copy)]
@@ -526,6 +543,7 @@ unsafe fn start() -> Result<()> {
             fonts: Vec::new(),
             brushes: [CreateSolidBrush(PAPER), CreateSolidBrush(SIDEBAR)],
             extras: Extras::default(),
+            note_workspace: note_workspace_ui::NoteWorkspace::default(),
         }));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*app as *const RefCell<App> as isize);
         {
@@ -648,6 +666,14 @@ impl Widgets {
                 side_status: plain("●　本機工作區", SIDE_STATUS)?,
                 board: button("卡片白板", BOARD)?,
                 links: button("連結", LINKS)?,
+                details: button("筆記資訊", NOTE_DETAILS)?,
+                backlinks: control("LISTBOX", "", NOTE_BACKLINKS,
+                    WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32, 0)?,
+                details_heading: plain("筆記資訊", DETAILS_HEADING)?,
+                details_link_heading: plain("反向連結", DETAILS_LINK_HEADING)?,
+                open_backlink: button("開啟連結", NOTE_OPEN_BACKLINK)?,
+                details_properties: button("查看文字屬性", NOTE_DETAILS_PROPERTIES)?,
+                nav_heading: plain("筆記目錄", NAV_HEADING)?,
             };
             SendMessageW(
                 widgets.search,
@@ -709,23 +735,26 @@ impl App {
                 )
             };
             let fonts = vec![
-                make(16, 400),
-                make(36, 700),
-                make(29, 700),
+                make(15, 400),
+                make(34, 700),
+                make(27, 700),
                 make(13, 400),
-                make(18, 400),
+                make(17, 400),
+                make(15, 700),
             ];
             for (controls, index) in [
                 (
                     vec![
                         w.search, w.tree, w.new, w.files, w.all, w.pinned, w.trash, w.edit,
                         w.child, w.block, w.more, w.board, w.links, w.compare,
+                        w.details, w.backlinks, w.open_backlink, w.details_properties,
                     ],
                     0,
                 ),
                 (vec![w.title], 1),
                 (vec![w.brand], 2),
                 (vec![w.crumb, w.status, w.side_status], 3),
+                (vec![w.nav_heading, w.details_heading, w.details_link_heading], 5),
                 (vec![w.body, w.preview, w.empty], 4),
             ] {
                 for child in controls {
@@ -748,7 +777,9 @@ impl App {
             GetClientRect(self.hwnd, &mut rect);
             let width = rect.right * 96 / self.dpi as i32;
             let height = rect.bottom * 96 / self.dpi as i32;
-            let column = reading::reading_column(width);
+            let show_details = self.details_visible(width);
+            let document_end = width - if show_details { reading::INSPECTOR_WIDTH } else { 0 };
+            let column = reading::reading_column(document_end);
             let (doc_left, doc_width) = (column.left, column.width);
             let place = |hwnd, x, y, width: i32, height: i32| {
                 MoveWindow(
@@ -768,11 +799,30 @@ impl App {
             place(w.all, 18, 186, 61, 32);
             place(w.pinned, 86, 186, 69, 32);
             place(w.trash, 162, 186, 70, 32);
-            place(w.tree, 14, 231, 222, height - 327);
+            place(w.nav_heading, 20, 230, 204, 24);
+            place(w.tree, 14, 260, 222, height - 356);
             place(w.board, 18, height - 86, 214, 35);
             place(w.side_status, 20, height - 38, 212, 24);
             let header_left = if self.extras.board { reading::SIDEBAR_WIDTH + 38 } else { doc_left };
-            place(w.crumb, header_left, 35, doc_width, 23);
+            let detail_button = self.details_available() && width >= reading::INSPECTOR_MIN_CLIENT;
+            place(w.crumb, header_left, 35, doc_width - if detail_button { reading::INSPECTOR_BUTTON_WIDTH + 12 } else { 0 }, 24);
+            if detail_button {
+                place(w.details, doc_left + doc_width - reading::INSPECTOR_BUTTON_WIDTH, 29, reading::INSPECTOR_BUTTON_WIDTH, 31);
+            }
+            ShowWindow(w.details, if detail_button { SW_SHOW } else { SW_HIDE });
+            if show_details {
+                let edge = document_end + 17;
+                let panel_width = reading::INSPECTOR_WIDTH - 34;
+                place(w.details_heading, edge, 38, panel_width, 23);
+                place(w.details_properties, edge, 74, panel_width, 34);
+                place(w.details_link_heading, edge, 131, panel_width, 23);
+                place(w.backlinks, edge, 162, panel_width, (height - 262).max(48));
+                place(w.open_backlink, edge, height - 78, panel_width, 34);
+            }
+            for control in [w.details_heading, w.details_properties,
+                w.details_link_heading, w.backlinks, w.open_backlink] {
+                ShowWindow(control, if show_details { SW_SHOW } else { SW_HIDE });
+            }
             place(w.title, doc_left, 63, doc_width, 53);
             for (control, (offset, size)) in
                 [w.edit, w.child, w.block, w.links, w.more, w.compare].into_iter().zip(reading::TOOLBAR)
@@ -784,7 +834,7 @@ impl App {
                 }
             }
             let body_height = height - reading::BODY_TOP - reading::FOOTER_HEIGHT - 10;
-            let (source, rendered) = reading::editing_panes(width, body_height, self.draft_preview);
+            let (source, rendered) = reading::editing_panes(document_end, body_height, self.draft_preview);
             let place_pane = |handle, p: reading::Pane| place(handle, p.x, p.y, p.w, p.h);
             place_pane(w.body, source);
             place_pane(w.preview, rendered.unwrap_or(source));
@@ -1037,6 +1087,7 @@ impl App {
                 );
                 label(w.status, "");
             }
+            self.refresh_note_details();
             self.layout();
             InvalidateRect(self.hwnd, null(), 1);
         }
@@ -1124,6 +1175,7 @@ impl App {
                     if changed {
                         self.rebuild();
                     }
+                    if changed { self.refresh_note_details(); }
                     if body_changed && self.draft_preview {
                         self.paint_draft_preview();
                     }
@@ -1284,6 +1336,10 @@ impl App {
                 self.rebuild();
                 return;
             }
+            if id == NOTE_BACKLINKS {
+                if code == LBN_DBLCLK as u16 { self.open_details_backlink(); }
+                return;
+            }
             if code != BN_CLICKED as u16 {
                 return;
             }
@@ -1304,7 +1360,14 @@ impl App {
                 BLOCK => {
                     self.block_menu(false);
                 }
-                MORE => self.more_menu(),
+                MORE => self.more_menu(self.widgets.more, None),
+                NOTE_DETAILS => self.toggle_note_details(),
+                NOTE_OPEN_BACKLINK => self.open_details_backlink(),
+                NOTE_DETAILS_PROPERTIES => {
+                    if let Some(id) = self.current.as_ref().map(|note| note.row.id) {
+                        self.mutate(|app| app.note_properties(id, 6));
+                    }
+                }
                 BOARD => self.board_toggle(),
                 LINKS => self.links_menu(),
                 _ => {}
@@ -1316,48 +1379,54 @@ impl App {
         unsafe {
             let items = [
                 (35, "全域搜尋筆記…"),
-                (33, "關於紙間／第三方補充通知…"),
-                (36, "Vault ZIP 可攜連結…"),
+                (24, "快速切換筆記…"),
+                (7, "開啟今日筆記"),
+                (25, "目前筆記的大綱…"),
+                (23, "命令面板…"),
+                popup_ui::DIVIDER,
+                (10, "資料集合與看板…"),
+                (12, "開啟已匯入的 Canvas…"),
+                (13, "搜尋 PDF 標註…"),
+                (26, "搜尋 PDF 摘錄卡…"),
+                (14, "屬性型別…"),
+                (8, "檢視文字屬性表格…"),
+                popup_ui::DIVIDER,
                 (1, "匯入 Markdown…"),
                 (2, "匯入 Notion Markdown ZIP…"),
-                (3, "匯出目前筆記為 Markdown…"),
-                (4, "備份工作區…"),
-                (43, "從備份另開可攜工作區…"),
-                (5, "開啟資料所在資料夾"),
-                (6, "匯入 Obsidian Markdown 資料夾…"),
-                (7, "開啟今日筆記"),
-                (8, "檢視文字屬性表格…"),
+                (32, "預覽 Notion ZIP 關聯（唯讀）…"),
+                (44, "檢查 Heptabase All-Data ZIP（唯讀）…"),
+                (20, "匯入 Markdown ZIP（相對附件）…"),
+                (18, "匯入紙間筆記與附件 ZIP…"),
                 (9, "匯入 CSV 表格…"),
-                (10, "資料集合與看板…"),
+                (28, "匯入 Zotero CSL JSON 書目…"),
+                popup_ui::DIVIDER,
+                (6, "匯入 Obsidian Markdown 資料夾…"),
+                (22, "搜尋 Vault 來源…"),
+                (16, "編輯 Vault Markdown 原檔…"),
+                (42, "從同一 Vault 加入新 Markdown…"),
+                (40, "匯入 Obsidian Bases 檢視…"),
+                (41, "匯入隨 Vault 來源變動的 Bases…"),
+                (27, "更新 Vault 來源附件…"),
+                (19, "預覽筆記庫批次同步…"),
+                (21, "Vault 批次寫回磁碟…"),
+                popup_ui::DIVIDER,
                 (11, "匯入 JSON Canvas…"),
                 (38, "匯入 JSON Canvas 與同資料夾附件…"),
                 (39, "從 Obsidian Vault 匯入 Canvas…"),
-                (12, "開啟已匯入的 Canvas…"),
-                (13, "搜尋 PDF 標註…"),
-                (14, "屬性型別…"),
+                (31, "匯入 JSON Canvas ZIP…"),
+                popup_ui::DIVIDER,
+                (3, "匯出目前筆記為 Markdown…"),
+                (17, "匯出筆記與附件 ZIP…"),
                 (15, "匯出 Obsidian Markdown ZIP…"),
                 (34, "匯出 Vault ZIP（含來源附件）…"),
-                (16, "編輯 Vault Markdown 原檔…"),
-                (17, "匯出筆記與附件 ZIP…"),
-                (18, "匯入紙間筆記與附件 ZIP…"),
-                (19, "預覽筆記庫批次同步…"),
-                (20, "匯入 Markdown ZIP（相對附件）…"),
-                (21, "Vault 批次寫回磁碟…"),
-                (22, "搜尋 Vault 來源…"),
-                (23, "命令面板…"),
-                (24, "快速切換筆記…"),
-                (25, "目前筆記的大綱…"),
-                (26, "搜尋 PDF 摘錄卡…"),
-                (27, "更新 Vault 來源附件…"),
-                (28, "匯入 Zotero CSL JSON 書目…"),
-                (29, "匯出 Zotero 原始 CSL JSON…"),
+                (36, "Vault ZIP 可攜連結…"),
                 (30, "匯出工作區 HTML ZIP…"),
-                (31, "匯入 JSON Canvas ZIP…"),
-                (32, "預覽 Notion ZIP 關聯（唯讀）…"),
-                (44, "檢查 Heptabase All-Data ZIP（唯讀）…"),
-                (40, "匯入 Obsidian Bases 檢視…"),
-                (41, "匯入隨 Vault 來源變動的 Bases…"),
-                (42, "從同一 Vault 加入新 Markdown…"),
+                (29, "匯出 Zotero 原始 CSL JSON…"),
+                popup_ui::DIVIDER,
+                (4, "備份工作區…"),
+                (43, "從備份另開可攜工作區…"),
+                (5, "開啟資料所在資料夾"),
+                (33, "關於紙間／第三方補充通知…"),
             ];
             let action = popup(self.hwnd, self.widgets.files, None, &items);
             if action == 43 {
@@ -1726,11 +1795,14 @@ impl App {
         }
     }
 
-    unsafe fn more_menu(&mut self) {
+    unsafe fn more_menu(&mut self, anchor: HWND, point: Option<POINT>) {
         unsafe {
             let Some(note) = &self.current else { return; };
             let id = note.row.id;
             if note.row.trash_root.is_some() {
+                if anchor == self.widgets.tree && popup(self.hwnd, anchor, point, &[(1, "還原筆記")]) != 1 {
+                    return;
+                }
                 self.mutate(|app| {
                     let restored = app.notebook.restore(id)?;
                     app.change_view(View::All);
@@ -1741,7 +1813,7 @@ impl App {
             }
             let star = if note.row.pinned { "取消標星" } else { "標星" };
             let mut items = vec![
-                (1, star), (2, "移到…"), (3, "移到垃圾桶"),
+                (29, "重新命名…"), (1, star), (2, "移到…"), (3, "移到垃圾桶"),
                 (4, "設定文字屬性…"), (5, "移除文字屬性…"), (6, "檢視文字屬性…"),
                 (7, "筆記關聯…"), (8, "附件與 PDF 摘錄…"),
             ];
@@ -1761,7 +1833,20 @@ impl App {
                     (26, "清除本篇螢光標記…"),
                 ]);
             }
-            let action = popup(self.hwnd, self.widgets.more, None, &items);
+            for split in [4, 20] {
+                if let Some(index) = items.iter().position(|(id, _)| *id == split) {
+                    items.insert(index, popup_ui::DIVIDER);
+                }
+            }
+            let action = popup(self.hwnd, anchor, point, &items);
+            if action == 29 {
+                if !self.editing { self.toggle_edit(); }
+                if self.editor_ready {
+                    SetFocus(self.widgets.title);
+                    SendMessageW(self.widgets.title, EM_SETSEL, 0, -1);
+                }
+                return;
+            }
             if matches!(action, 25 | 26) {
                 // These commands must see the saved revision and the editor as
                 // they were selected. The generic action wrapper would flush.
@@ -1970,6 +2055,15 @@ impl App {
 
     unsafe fn shortcuts(&mut self, msg: &MSG) -> bool {
         unsafe {
+            if msg.message == WM_KEYDOWN && msg.hwnd == self.widgets.backlinks && msg.wParam == VK_RETURN as usize {
+                self.open_details_backlink();
+                return true;
+            }
+            if msg.message == WM_KEYDOWN && msg.hwnd == self.widgets.tree &&
+                (msg.wParam == VK_APPS as usize || (msg.wParam == VK_F10 as usize && GetKeyState(VK_SHIFT as i32) < 0)) {
+                self.tree_note_context(-1);
+                return true;
+            }
             if self.navigation_shortcut(msg) {
                 return true;
             }
@@ -2767,7 +2861,17 @@ impl App {
             if self.extras.board {
                 self.paint_board(dc);
             } else if self.current.is_some() {
-                let column = reading::reading_column(rect.right * 96 / self.dpi as i32);
+                let logical_width = rect.right * 96 / self.dpi as i32;
+                let document_end = logical_width - if self.details_visible(logical_width) {
+                    reading::INSPECTOR_WIDTH
+                } else { 0 };
+                if document_end < logical_width {
+                    let left = self.scaled(document_end);
+                    let panel = RECT { left, ..rect };
+                    FillRect(dc, &panel, self.brushes[1]);
+                    fill(dc, &RECT { right: left + 1, ..panel }, LINE);
+                }
+                let column = reading::reading_column(document_end);
                 let rule_y = self.scaled(reading::NOTE_RULE_TOP);
                 fill(
                     dc,
@@ -2968,9 +3072,10 @@ impl App {
             let accent = draw.CtlID == NEW as u32;
             let disabled = draw.itemState & ODS_DISABLED != 0;
             let pressed = draw.itemState & ODS_SELECTED != 0;
+            let open_panel = draw.CtlID == NOTE_DETAILS as u32 && self.note_workspace.visible;
             let background = if accent && !disabled {
                 if pressed { color(12, 72, 55) } else { TEAL }
-            } else if picked || pressed {
+            } else if picked || pressed || open_panel {
                 MINT
             } else {
                 PAPER
@@ -2988,39 +3093,43 @@ impl App {
                 &r,
                 if matches!(
                     draw.CtlID as u16,
-                    ALL | PINNED | TRASH | FILES | NEW | BOARD
+                    ALL | PINNED | TRASH | FILES | NEW | BOARD | NOTE_OPEN_BACKLINK | NOTE_DETAILS_PROPERTIES
                 ) {
                     SIDEBAR
                 } else {
                     PAPER
                 },
             );
-            let set_brush = CreateSolidBrush(background);
-            let border = if accent {
-                background
-            } else if picked && !disabled && !pressed {
-                navigation_motion::navigation_border(LINE, TEAL, self.navigation_motion, draw.CtlID as u16)
-            } else {
-                LINE
-            };
-            let pen = CreatePen(PS_SOLID, 1, border);
-            let prior_brush = SelectObject(draw.hDC, set_brush);
-            let prior_pen = SelectObject(draw.hDC, pen);
-            RoundRect(
-                draw.hDC,
-                r.left,
-                r.top,
-                r.right,
-                r.bottom,
-                self.scaled(9),
-                self.scaled(9),
-            );
-            SelectObject(draw.hDC, prior_brush);
-            SelectObject(draw.hDC, prior_pen);
-            DeleteObject(set_brush);
-            DeleteObject(pen);
+            let draw_pill = accent || picked || pressed || open_panel ||
+                matches!(draw.CtlID as u16, EDIT | COMPARE);
+            if draw_pill {
+                let set_brush = CreateSolidBrush(background);
+                let border = if accent {
+                    background
+                } else if picked && !disabled && !pressed {
+                    navigation_motion::navigation_border(LINE, TEAL, self.navigation_motion, draw.CtlID as u16)
+                } else {
+                    LINE
+                };
+                let pen = CreatePen(PS_SOLID, 1, border);
+                let prior_brush = SelectObject(draw.hDC, set_brush);
+                let prior_pen = SelectObject(draw.hDC, pen);
+                RoundRect(
+                    draw.hDC,
+                    r.left,
+                    r.top,
+                    r.right,
+                    r.bottom,
+                    self.scaled(9),
+                    self.scaled(9),
+                );
+                SelectObject(draw.hDC, prior_brush);
+                SelectObject(draw.hDC, prior_pen);
+                DeleteObject(set_brush);
+                DeleteObject(pen);
+            }
             let mut target = r;
-            if matches!(draw.CtlID as u16, FILES | BOARD) {
+            if matches!(draw.CtlID as u16, FILES | BOARD | NOTE_DETAILS | NOTE_DETAILS_PROPERTIES) {
                 let id = draw.CtlID as u16;
                 let label = text(draw.hwndItem);
                 let old_font = SelectObject(draw.hDC, self.fonts[0]);
@@ -3073,7 +3182,14 @@ unsafe fn draw_launch_glyph(dc: HDC, id: u16, left: i32, top: i32, size: i32, to
                     LineTo(dc, x, y);
                 }
             };
-            if id == FILES {
+            if id == NOTE_DETAILS {
+                line(&[(1, 3), (15, 3), (15, 13), (1, 13), (1, 3)]);
+                line(&[(10, 3), (10, 13)]);
+            } else if id == NOTE_DETAILS_PROPERTIES {
+                line(&[(3, 2), (13, 2), (13, 14), (3, 14), (3, 2)]);
+                line(&[(5, 6), (11, 6)]);
+                line(&[(5, 10), (11, 10)]);
+            } else if id == FILES {
                 line(&[(1, 13), (1, 4), (6, 4), (8, 6), (15, 6), (15, 13), (1, 13)]);
             } else {
                 line(&[(1, 3), (15, 3), (15, 13), (1, 13), (1, 3)]);
@@ -3181,7 +3297,7 @@ unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
                 if let Ok(app) = state.try_borrow() {
                     let id = GetDlgCtrlID(lp as HWND) as u16;
-                    let sidebar = matches!(id, BRAND | SIDE_STATUS);
+                    let sidebar = matches!(id, BRAND | SIDE_STATUS | NAV_HEADING | DETAILS_HEADING | DETAILS_LINK_HEADING);
                     let dc = wp as HDC;
                     let tone = match id {
                         STATUS if app.failed => AMBER,
@@ -3198,6 +3314,14 @@ unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if let Ok(app) = state.try_borrow() {
                     app.paint_button(&*(lp as *const DRAWITEMSTRUCT));
                     return 1;
+                }
+            }
+            WM_CONTEXTMENU => {
+                if let Ok(mut app) = state.try_borrow_mut() {
+                    if wp as HWND == app.widgets.tree {
+                        app.tree_note_context(lp);
+                        return 0;
+                    }
                 }
             }
             WM_COMMAND => {

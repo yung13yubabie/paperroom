@@ -9,15 +9,15 @@ enum Symbol { Open, Edit, Link, Export, Remove }
 fn symbol(title: &str) -> Option<Symbol> {
     let title = title.trim_start();
     // Exact action prefixes keep ordinary option labels and user-provided names unadorned.
-    if ["移出白板", "移除連線", "移除這個形狀", "移除文字方塊"].iter().any(|s| title.starts_with(s)) {
+    if ["移到垃圾桶", "移出白板", "移除連線", "移除這個形狀", "移除文字方塊"].iter().any(|s| title.starts_with(s)) {
         Some(Symbol::Remove)
-    } else if ["開啟子白板", "開啟 PDF 摘錄來源", "查看這張卡片的其他白板位置", "在集合中定位這張卡片"].iter().any(|s| title.starts_with(s)) {
+    } else if ["還原筆記", "開啟子白板", "開啟 PDF 摘錄來源", "查看這張卡片的其他白板位置", "在集合中定位這張卡片"].iter().any(|s| title.starts_with(s)) {
         Some(Symbol::Open)
     } else if ["與另一張卡片連線", "定位連線另一端"].iter().any(|s| title.starts_with(s)) {
         Some(Symbol::Link)
-    } else if ["設定分區", "調整圖片卡大小", "移動或調整這個形狀", "編輯文字方塊", "編輯 Bases 卡片欄位"].iter().any(|s| title.starts_with(s)) {
+    } else if ["重新命名", "設定文字屬性", "設定分區", "調整圖片卡大小", "移動或調整這個形狀", "編輯文字方塊", "編輯 Bases 卡片欄位"].iter().any(|s| title.starts_with(s)) {
         Some(Symbol::Edit)
-    } else if ["儲存此群組的背景圖片", "儲存此節點的附件"].iter().any(|s| title.starts_with(s)) {
+    } else if ["另存歷史版本附件", "儲存此群組的背景圖片", "儲存此節點的附件"].iter().any(|s| title.starts_with(s)) {
         Some(Symbol::Export)
     } else { None }
 }

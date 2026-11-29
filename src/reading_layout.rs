@@ -1,9 +1,17 @@
 // Geometry is expressed in 96-DPI logical pixels. Scale once at the Win32 boundary.
 pub const SIDEBAR_WIDTH: i32 = 250;
-pub const TOOLBAR_TOP: i32 = 129;
+pub const TOOLBAR_TOP: i32 = 119;
 pub const TOOLBAR_HEIGHT: i32 = 35;
-pub const NOTE_RULE_TOP: i32 = 180;
-pub const BODY_TOP: i32 = 201;
+pub const NOTE_RULE_TOP: i32 = 170;
+pub const BODY_TOP: i32 = 191;
+pub const INSPECTOR_WIDTH: i32 = 232;
+pub const INSPECTOR_MIN_CLIENT: i32 = 1060;
+pub const INSPECTOR_BUTTON_WIDTH: i32 = 100;
+
+pub fn inspector_visible(width: i32, opted_in: bool, comparing: bool, active_note: bool) -> bool {
+    width >= INSPECTOR_MIN_CLIENT && opted_in && !comparing && active_note
+}
+
 pub const FOOTER_HEIGHT: i32 = 40;
 pub const TOOLBAR: [(i32, i32); 6] =
     [(0, 65), (72, 80), (159, 80), (246, 56), (309, 58), (374, 95)];
@@ -52,6 +60,21 @@ pub fn editing_panes(client_width: i32, body_height: i32, compare: bool) -> (Pan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_does_not_squeeze_the_editor_or_compare() {
+        assert!(!inspector_visible(INSPECTOR_MIN_CLIENT - 1, true, false, true));
+        assert!(!inspector_visible(1130, true, true, true));
+        assert!(!inspector_visible(1130, true, false, false));
+        assert!(!inspector_visible(1130, false, false, true));
+        assert!(inspector_visible(INSPECTOR_MIN_CLIENT, true, false, true));
+        for width in [INSPECTOR_MIN_CLIENT, 1130, 1440, 1920] {
+            let doc = reading_column(width - INSPECTOR_WIDTH);
+            let (offset, button) = TOOLBAR[5];
+            assert!(offset + button <= doc.width);
+            assert!(doc.left + doc.width < width - INSPECTOR_WIDTH);
+        }
+    }
 
     #[test]
     fn toolbar_fits_at_minimum_client_width() {

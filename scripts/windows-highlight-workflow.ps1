@@ -691,7 +691,18 @@ function Replace-EditorText([IntPtr]$Field, [string]$Text) {
     [PaperroomHighlightGui]::TapKey($window, $process.Id, 0x08)
     if ($Text.Length -gt 0) { [PaperroomHighlightGui]::TypeEditorText($window, $process.Id, $Field, $Text) }
     $expected = $Text.Replace("`n", "`r`n")
-    $null = Wait-For 'physically entered replacement text' { [PaperroomHighlightGui]::Read($Field) -ceq $expected }
+    try {
+        $null = Wait-For 'physically entered replacement text' { [PaperroomHighlightGui]::Read($Field) -ceq $expected }
+    } catch {
+        $actual = [PaperroomHighlightGui]::Read($Field)
+        $selection = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero)
+        $focused = [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field)
+        $actualHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($actual)))
+        $expectedHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($expected)))
+        Write-Warning ("Replacement diagnostic: field={0}; focus={1}; selection={2}; actual length={3}; expected length={4}; actual SHA256={5}; expected SHA256={6}" -f
+            $Field,$focused,$selection,$actual.Length,$expected.Length,$actualHash,$expectedHash)
+        throw
+    }
 }
 function Open-Revision([int]$Index) {
     Native-Menu 113 22 '檢視與還原版本…'

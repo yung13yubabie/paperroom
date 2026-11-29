@@ -804,7 +804,7 @@ impl App {
             place(w.board, 18, height - 86, 214, 35);
             place(w.side_status, 20, height - 38, 212, 24);
             let header_left = if self.extras.board { reading::SIDEBAR_WIDTH + 38 } else { doc_left };
-            let detail_button = self.details_available() && width >= reading::INSPECTOR_MIN_CLIENT;
+            let detail_button = self.details_available();
             place(w.crumb, header_left, 35, doc_width - if detail_button { reading::INSPECTOR_BUTTON_WIDTH + 12 } else { 0 }, 24);
             if detail_button {
                 place(w.details, doc_left + doc_width - reading::INSPECTOR_BUTTON_WIDTH, 29, reading::INSPECTOR_BUTTON_WIDTH, 31);
@@ -1361,7 +1361,18 @@ impl App {
                     self.block_menu(false);
                 }
                 MORE => self.more_menu(self.widgets.more, None),
-                NOTE_DETAILS => self.toggle_note_details(),
+                NOTE_DETAILS => {
+                    let mut bounds: RECT = std::mem::zeroed();
+                    if GetClientRect(self.hwnd, &mut bounds) != 0
+                        && bounds.right * 96 / self.dpi as i32 >= reading::INSPECTOR_MIN_CLIENT {
+                        self.toggle_note_details();
+                    } else if self.details_available() {
+                        let choice = popup(self.hwnd, self.widgets.details, None,
+                            &[(1, "筆記連結與反向連結…"), (2, "查看文字屬性…")]);
+                        if choice == 1 { self.links_menu(); }
+                        if choice == 2 { self.command(NOTE_DETAILS_PROPERTIES, BN_CLICKED as u16); }
+                    }
+                },
                 NOTE_OPEN_BACKLINK => self.open_details_backlink(),
                 NOTE_DETAILS_PROPERTIES => {
                     if let Some(id) = self.current.as_ref().map(|note| note.row.id) {
@@ -1378,6 +1389,10 @@ impl App {
     unsafe fn file_menu(&mut self) {
         unsafe {
             let items = [
+                (4, "備份工作區…"),
+                (43, "從備份另開可攜工作區…"),
+                (5, "開啟資料所在資料夾"),
+                popup_ui::DIVIDER,
                 (35, "全域搜尋筆記…"),
                 (24, "快速切換筆記…"),
                 (7, "開啟今日筆記"),
@@ -1423,9 +1438,6 @@ impl App {
                 (30, "匯出工作區 HTML ZIP…"),
                 (29, "匯出 Zotero 原始 CSL JSON…"),
                 popup_ui::DIVIDER,
-                (4, "備份工作區…"),
-                (43, "從備份另開可攜工作區…"),
-                (5, "開啟資料所在資料夾"),
                 (33, "關於紙間／第三方補充通知…"),
             ];
             let action = popup(self.hwnd, self.widgets.files, None, &items);

@@ -47,4 +47,5 @@ jobs:
           path: |
             ${{ runner.temp }}/paperroom-clipboard/*.png
             ${{ runner.temp }}/paperroom-clipboard/result.json
+            ${{ runner.temp }}/paperroom-clipboard/workspace-geometry.jsonl
           if-no-files-found: warn

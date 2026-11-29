@@ -40,6 +40,8 @@ public static class PaperroomImagePasteGui {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect region);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect region);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int width, int height, bool repaint);
     [DllImport("user32.dll")] private static extern uint CountClipboardFormats();
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
@@ -235,16 +237,40 @@ function Assert-FixturePixels($Pixels,[string]$Phase) {
 }
 
 
+function Get-WorkspaceSize([string]$Stage) {
+    $outer= New-Object PaperroomImagePasteGui+Rect
+    $client= New-Object PaperroomImagePasteGui+Rect
+    if (![PaperroomImagePasteGui]::GetWindowRect($window,[ref]$outer) -or
+        ![PaperroomImagePasteGui]::GetClientRect($window,[ref]$client)) { throw 'Cannot read window geometry.' }
+    $dpi = [PaperroomImagePasteGui]::GetDpiForWindow($window)
+    $harnessDpi = [PaperroomImagePasteGui]::GetDpiForWindow($owner.Handle)
+    $work = [Windows.Forms.Screen]::FromHandle($window).WorkingArea
+    $data = [ordered]@{
+        stage=$Stage; clientWidth=$client.Right; clientHeight=$client.Bottom
+        outerWidth=($outer.Right-$outer.Left); outerHeight=($outer.Bottom-$outer.Top)
+        appDpi=$dpi; harnessDpi=$harnessDpi; monitorWorkWidth=$work.Width; monitorWorkHeight=$work.Height
+        zoomed=[PaperroomImagePasteGui]::IsZoomed($window)
+        titleVisible=[PaperroomImagePasteGui]::IsWindowVisible((Control 103))
+        bodyVisible=[PaperroomImagePasteGui]::IsWindowVisible((Control 104))
+        renderedVisible=[PaperroomImagePasteGui]::IsWindowVisible($preview)
+        infoVisible=[PaperroomImagePasteGui]::IsWindowVisible((Control 124))
+    }
+    Write-Host ($data | ConvertTo-Json -Compress)
+    Add-Content -LiteralPath (Join-Path $evidence 'workspace-geometry.jsonl') -Value ($data | ConvertTo-Json -Compress)
+    return [int]([Math]::Floor(96.0 * $client.Right / $dpi))
+}
 function Assert-WorkspaceChrome {
     $dpi = [PaperroomImagePasteGui]::GetDpiForWindow($window)
     if ($dpi -lt 96) { throw 'Cannot determine the actual Paperroom DPI.' }
     $null = [PaperroomImagePasteGui]::ShowWindow($window,9)
+    $null = Wait-For 'restored window before resize' { ![PaperroomImagePasteGui]::IsZoomed($window) }
     $height = [int](620 * $dpi / 96)
-    $wide = [int](1240 * $dpi / 96)
+    $wide = [int](1400 * $dpi / 96)
     $narrow = [int](940 * $dpi / 96)
     if (![PaperroomImagePasteGui]::MoveWindow($window,0,0,$wide,$height,$true)) { throw 'Cannot set a wide test window.' }
     $toggle = Control 124
     $panel = Control 128
+    if ((Get-WorkspaceSize 'wide request') -lt 1060) { throw 'Wide test did not obtain a 1060 logical pixel client area.' }
     if ([PaperroomImagePasteGui]::IsWindowVisible($panel)) { throw 'Information panel should start collapsed.' }
     $null = Wait-For 'information button in wide layout' { [PaperroomImagePasteGui]::IsWindowVisible($toggle) }
     [PaperroomImagePasteGui]::Send($toggle,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero) # BM_CLICK, native button
@@ -256,8 +282,12 @@ function Assert-WorkspaceChrome {
         throw 'Note reading pane overlaps the information panel.'
     }
     if (![PaperroomImagePasteGui]::MoveWindow($window,0,0,$narrow,$height,$true)) { throw 'Cannot set a narrow test window.' }
-    $null = Wait-For 'panel hidden at narrow width' { ![PaperroomImagePasteGui]::IsWindowVisible($panel) }
+    if ((Get-WorkspaceSize 'narrow request') -ge 1060) { throw 'Narrow test did not cross the docking threshold.' }
+    $null = Wait-For 'panel hidden but information still reachable at narrow width' {
+        ![PaperroomImagePasteGui]::IsWindowVisible($panel) -and [PaperroomImagePasteGui]::IsWindowVisible($toggle)
+    }
     if (![PaperroomImagePasteGui]::MoveWindow($window,0,0,$wide,$height,$true)) { throw 'Cannot re-expand the test window.' }
+    if ((Get-WorkspaceSize 'expanded request') -lt 1060) { throw 'Expanded test did not cross the docking threshold.' }
     $null = Wait-For 'expanded layout restores opted-in panel' { [PaperroomImagePasteGui]::IsWindowVisible($panel) }
     [PaperroomImagePasteGui]::Send($toggle,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
     $null = Wait-For 'information panel closes on user toggle' { ![PaperroomImagePasteGui]::IsWindowVisible($panel) }
@@ -284,7 +314,6 @@ try {
     Start-Notebook
     $preview = Control 121
     $null = Wait-For 'initial seed note in reading mode' { [PaperroomImagePasteGui]::IsWindowVisible($preview) }
-    if ($RequireWorkspaceChrome) { Assert-WorkspaceChrome }
     $baseline = Measure-VisibleFixture $preview '01-before-edit'
     if ($baseline.magenta -ne 0 -or $baseline.green -ne 0) { throw 'Unexpected fixture colors in the baseline reading pane.' }
 
@@ -342,13 +371,18 @@ try {
     Assert-DisplayedOrder $preview
     $reopened = Measure-VisibleFixture $preview '04-reopened-reading'
     Assert-FixturePixels $reopened 'after process restart'
+    $workspaceError = $null
+    if ($RequireWorkspaceChrome) {
+        try { Assert-WorkspaceChrome }
+        catch { $workspaceError = $_; Write-Warning ("Workspace chrome: " + $_.Exception.Message) }
+    }
     Stop-Notebook
 
     $editablePixels = $editable.magenta -ge 32 -and $editable.green -ge 32 -and $editable.firstMagentaX -lt $editable.firstGreenX
     [ordered]@{
         exeSha256=$ExeSha256.ToLowerInvariant()
         clipboard='real CF_DIB and real Ctrl+V'
-        workspaceChromeVerified=[bool]$RequireWorkspaceChrome
+        workspaceChromeVerified=($RequireWorkspaceChrome -and $null -eq $workspaceError)
         readingPixelsVerified=$true
         restartPixelsVerified=$true
         draftPreviewPixelsVerified=($null -ne $draft)
@@ -358,6 +392,7 @@ try {
         readingImageBetweenTextVerified=$true
         baseline=$baseline; editor=$editable; savedReading=$saved; reopenedReading=$reopened
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'result.json') -Encoding utf8
+    if ($workspaceError) { throw $workspaceError }
     if ($RequireEditableImage -and !$editablePixels) { throw 'Readable/reopened inline image verified but direct image display in the editor is absent.' }
     Write-Host "Reading and restart image pixels verified. Inline editor pixels verified: $editablePixels."
 } finally {

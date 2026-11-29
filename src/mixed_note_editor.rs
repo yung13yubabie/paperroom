@@ -211,7 +211,21 @@ impl MixedEditor {
         // tokens are replaced; code examples, other attachments and markup remain literal.
         unsafe {
             self.clear(hwnd);
-            SendMessageW(hwnd, EM_REPLACESEL, 0, wide(&source).as_ptr() as isize);
+            // EM_REPLACESEL can sniff leading RTF even on a Unicode control.
+            // Markdown must be streamed as literal UTF-16 text, never as formatting.
+            const SF_TEXT: usize = 1;
+            const SF_UNICODE: usize = 0x10;
+            let utf16: Vec<u8> = source.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let mut bytes = utf16.as_slice();
+            let mut data = EditStream {
+                cookie: (&mut bytes as *mut &[u8]) as usize,
+                error: 0,
+                callback: Some(stream),
+            };
+            SendMessageW(hwnd, EM_STREAMIN, SF_TEXT | SF_UNICODE, &mut data as *mut _ as isize);
+            if data.error != 0 || !bytes.is_empty() {
+                return false;
+            }
             let mut ranges = Vec::new();
             let mut candidate = None;
             for (event, range) in Parser::new_ext(&source, Options::ENABLE_GFM | Options::ENABLE_WIKILINKS

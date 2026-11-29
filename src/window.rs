@@ -4,6 +4,8 @@ use crate::archive;
 mod popup_ui;
 #[path = "note_workspace_ui.rs"]
 mod note_workspace_ui;
+#[path = "mixed_note_editor.rs"]
+mod mixed_note_editor;
 use crate::reading_layout as reading;
 
 #[path = "typed_property_ui.rs"]
@@ -180,6 +182,7 @@ struct App {
     editing: bool,
     dirty: bool,
     editor_ready: bool,
+    mixed_editor: mixed_note_editor::MixedEditor,
     draft_preview: bool,
     failed: bool,
     view: View,
@@ -469,6 +472,7 @@ unsafe fn window_dpi(hwnd: HWND) -> u32 {
 
 unsafe fn start() -> Result<()> {
     unsafe {
+        let _ole = mixed_note_editor::OleScope::start()?;
         enable_monitor_dpi();
         let dir = workspace_directory(
             &std::env::current_exe()?,
@@ -535,6 +539,7 @@ unsafe fn start() -> Result<()> {
             editing: false,
             dirty: false,
             editor_ready: false,
+            mixed_editor: Default::default(),
             draft_preview: false,
             failed: false,
             view: View::All,
@@ -634,12 +639,12 @@ impl Widgets {
                 )?,
                 title: control("EDIT", "", TITLE, WS_TABSTOP | ES_AUTOHSCROLL as u32, 0)?,
                 body: control(
-                    "EDIT",
+                    "RICHEDIT50W",
                     "",
                     BODY,
                     WS_TABSTOP
                         | WS_VSCROLL
-                        | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+                        | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 | 0x8, // ES_NOOLEDRAGDROP
                     0,
                 )?,
                 preview: control(
@@ -690,9 +695,9 @@ impl Widgets {
                 wide("未命名筆記").as_ptr() as isize,
             );
             SendMessageW(widgets.title, EM_SETMARGINS, EC_LEFTMARGIN as usize, 0);
-            // Native EDIT accepts only plain text, including clipboard and WM_SETTEXT input.
-            // CRLF expansion can double the size of an existing LF-only note.
-            SendMessageW(widgets.body, EM_SETLIMITTEXT, MAX_NOTE_BYTES * 2, 0);
+            if !mixed_note_editor::configure(widgets.body) {
+                return Err("無法初始化紙間正文編輯器。".into());
+            }
             SendMessageW(
                 widgets.preview,
                 EM_EXLIMITTEXT,
@@ -998,8 +1003,11 @@ impl App {
             let note = self.current.as_ref().filter(|_| !board);
             let active = note.is_some_and(|n| n.row.trash_root.is_none());
             let editing = active && self.editing;
-            if !editing { self.draft_preview = false; }
-            self.editor_ready = false;
+            let previously_ready = std::mem::take(&mut self.editor_ready);
+            if !editing {
+                self.draft_preview = false;
+                if previously_ready { self.mixed_editor.clear(w.body); }
+            }
             for (item, visible) in [
                 (w.title, note.is_some()),
                 (w.body, editing),
@@ -1044,8 +1052,7 @@ impl App {
                 let title_loaded = load_editor_text(w.title, &note.row.title);
                 SendMessageW(w.title, EM_SETREADONLY, usize::from(!editing), 0);
                 if editing {
-                    let body = note_highlight_ui::editor_projection(&note.body);
-                    self.editor_ready = load_editor_text(w.body, &body) && title_loaded;
+                    self.editor_ready = self.mixed_editor.load(w.body, note, &self.notebook) && title_loaded;
                     EnableWindow(w.title, i32::from(self.editor_ready));
                     EnableWindow(w.body, i32::from(self.editor_ready));
                     SendMessageW(w.body, EM_EMPTYUNDOBUFFER, 0, 0);
@@ -1146,7 +1153,7 @@ impl App {
             };
             let read_and_save = || -> Result<_> {
                 let title = read_text(self.widgets.title)?;
-                let body = read_text(self.widgets.body)?
+                let body = self.mixed_editor.snapshot(self.widgets.body)?.body
                     .replace("\r\n", "\n")
                     .replace('\r', "\n");
                 // Renaming or closing an unchanged imported note must not rewrite its
@@ -1308,15 +1315,6 @@ impl App {
             ShowWindow(self.widgets.preview, if visible { SW_SHOW } else { SW_HIDE });
             label(self.widgets.compare, if visible { "關閉對照" } else { "對照預覽" });
             InvalidateRect(self.hwnd, null(), 1);
-        }
-    }
-
-    unsafe fn show_image_draft_preview(&mut self) {
-        unsafe {
-            if self.flush(false) {
-                self.set_draft_preview(true);
-                label(self.widgets.status, "圖片已放在正文游標處　已儲存至此電腦");
-            }
         }
     }
 
@@ -2109,24 +2107,23 @@ impl App {
                 b'S' => {
                     self.flush(true);
                 }
-                b'V' if msg.hwnd == self.widgets.body && self.editing &&
+                b'V' if msg.hwnd == self.widgets.body && self.editing && self.editor_ready &&
                     self.extras.workspace.is_none() && !self.extras.board &&
                     GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_MENU as i32) >= 0 => {
                     let Some(note) = self.current.as_ref().filter(|note| note.row.trash_root.is_none())
                         .map(|note| note.row.id) else { return false };
                     // Keep normal text paste and avoid decoding a held key repeatedly.
-                    let Some(png) = board_image_ui::note_clipboard_image_format() else { return false };
+                    let Some(png) = board_image_ui::note_clipboard_image_format() else {
+                        SendMessageW(self.widgets.body, WM_PASTE, 0, 0);
+                        self.mark_dirty();
+                        return true;
+                    };
                     if (msg.lParam & (1 << 30)) != 0 { return true; }
                     match board_image_ui::note_clipboard_pixels(self.hwnd, png) {
-                        Ok(None) => return false,
+                        Ok(None) => { SendMessageW(self.widgets.body, WM_PASTE, 0, 0); self.mark_dirty(); },
                         Ok(Some(pixels)) => self.mutate(|app| {
-                            let original = read_text(app.widgets.body)?;
-                            if original.len() > MAX_NOTE_BYTES.saturating_sub(128) {
-                                return Err("正文接近大小上限，無法在游標處插入圖片。".into());
-                            }
-                            let reference = app.notebook.stage_inline_clipboard_image(note, &pixels)?;
-                            app.replace_selection(&reference);
-                            app.show_image_draft_preview();
+                            app.mixed_editor.paste(app.widgets.body, note, &mut app.notebook, pixels)?;
+                            app.mark_dirty();
                             Ok(())
                         }),
                         Err(error) => self.show_error(error),
@@ -3494,8 +3491,9 @@ mod tests {
     }
 
     #[test]
-    fn native_markdown_editor_preserves_rtf_like_unicode_text() {
+    fn native_editor_inserts_and_recovers_a_bitmap_between_unicode_text() {
         unsafe {
+            let _ole = mixed_note_editor::OleScope::start().unwrap();
             let module = GetModuleHandleW(null());
             let rich_edit = LoadLibraryExW(
                 wide("Msftedit.dll").as_ptr(),
@@ -3520,72 +3518,40 @@ mod tests {
             );
             assert!(!host.is_null());
             let widgets = Widgets::create(host, module).unwrap();
+            let mut db = Notebook::open(Path::new(":memory:"), false).unwrap();
             let manuscript = "{\\rtf1 原稿} 📝\r\n第二行";
-            assert_ne!(SetWindowTextW(widgets.body, wide(manuscript).as_ptr()), 0);
-            assert_eq!(read_text(widgets.body).unwrap(), manuscript);
-            assert!(!load_editor_text(widgets.body, "前段\0後段"));
-            assert_eq!(read_text(widgets.body).unwrap(), manuscript);
-            assert!(!load_editor_text(null_mut(), "標題"));
-            SendMessageW(widgets.preview, EM_SETREADONLY, 0, 0);
-            set_rtf(widgets.preview, &crate::markdown::preview("## 閱讀標題"));
-            SendMessageW(widgets.preview, EM_SETREADONLY, 1, 0);
-            assert!(read_text(widgets.preview).unwrap().contains("閱讀標題"));
-            assert_eq!(read_text(widgets.body).unwrap(), manuscript);
-            // Probe the real standard Unicode EDIT control used for source text.
-            // The mixed source separators themselves are not written to a database here;
-            // UI projection, native selection coordinates, and storage are separate gates.
-            let source = "前段\r\n第二行\n第三行\r選取 📝 結尾\r\n保留下一行";
-            let projected = source.replace("\r\n", "\n")
-                .replace('\r', "\n").replace('\n', "\r\n");
-            assert_eq!(GetDlgItem(host, i32::from(BODY)), widgets.body);
-            assert_eq!(GetDlgCtrlID(widgets.body), i32::from(BODY));
-            let mut owner_pid = 0;
-            assert_ne!(GetWindowThreadProcessId(widgets.body, std::ptr::from_mut(&mut owner_pid)), 0);
-            assert_eq!(owner_pid, std::process::id());
-            assert!(load_editor_text(widgets.body, &projected));
-            assert_eq!(read_text(widgets.body).unwrap(), projected);
+            let id = db.add(None, "混合編輯", manuscript).unwrap();
+            let mut mixed = mixed_note_editor::MixedEditor::default();
+            let editor = widgets.body;
+            assert_eq!(GetDlgItem(host, i32::from(BODY)), editor);
+            assert!(mixed.load(editor, &db.note(id).unwrap().unwrap(), &db));
+            let plain = mixed.snapshot(editor).unwrap();
+            assert_eq!(plain.body, manuscript);
 
-            let emoji = projected.find('📝').unwrap();
-            let start = projected[..emoji].encode_utf16().count();
-            let end = start + '📝'.len_utf16();
-            SendMessageW(widgets.body, EM_SETSEL, start, end as isize);
-            let (mut found_start, mut found_end) = (u32::MAX, u32::MAX);
-            SendMessageW(widgets.body, EM_GETSEL,
-                std::ptr::from_mut(&mut found_start) as usize,
-                std::ptr::from_mut(&mut found_end) as isize);
-            assert_eq!((found_start as usize, found_end as usize), (start, end));
-
-            SendMessageW(widgets.body, EM_REPLACESEL, 1, wide("〔📝〕").as_ptr() as isize);
-            assert_eq!(read_text(widgets.body).unwrap(), projected.replace('📝', "〔📝〕"));
-
-            // Native EDIT owns the anchor's undo; native RichEdit must recognize an
-            // actual object among the surrounding words, not display an alt label.
-            assert!(load_editor_text(widgets.body, "BEFORE AFTER"));
-            SendMessageW(widgets.body, EM_SETSEL, 7, 7);
-            let token = "b".repeat(64);
-            let marker = format!("![INLINE_IMAGE_FALLBACK](paperroom-attachment:{token})");
-            SendMessageW(widgets.body, EM_REPLACESEL, 1, wide(&marker).as_ptr() as isize);
-            let source = read_text(widgets.body).unwrap();
-            assert_eq!(source, format!("BEFORE {marker}AFTER"));
-            let screenshot = image::RgbaImage::from_pixel(18, 12, image::Rgba([219, 46, 91, 255]));
-            let png = crate::note_clipboard_image::encode_png(&screenshot, 16384).unwrap();
-            let rtf = crate::markdown::preview_with_inline_images(&source, &[], |id| {
-                assert_eq!(id, token);
-                crate::note_clipboard_image::rtf_bitmap(&png).ok()
-            });
-            SendMessageW(widgets.preview, EM_SETREADONLY, 0, 0);
-            set_rtf(widgets.preview, &rtf);
-            // GETTEXTEX with GT_RAWTEXT returns the RichEdit object replacement marker.
-            #[repr(C)]
-            struct GetTextEx { cb: u32, flags: u32, codepage: u32, default_char: *const u8, used_default: *mut i32 }
-            let mut raw = [0u16; 256];
-            let request = GetTextEx { cb: (raw.len() * 2) as u32, flags: 4, codepage: 1200, default_char: null(), used_default: null_mut() };
-            let count = SendMessageW(widgets.preview, WM_USER + 94, (&raw const request) as usize, raw.as_mut_ptr() as isize);
-            assert!(count > 0 && (count as usize) < raw.len());
-            let actual = String::from_utf16(&raw[..count as usize]).unwrap();
-            assert!(actual.contains("BEFORE \u{fffc}AFTER"), "{actual:?}");
-            SendMessageW(widgets.body, EM_UNDO, 0, 0);
-            assert_eq!(read_text(widgets.body).unwrap(), "BEFORE AFTER");
+            // Insert the real static bitmap between Unicode text and continue
+            // editing without streaming RTF or recreating the control.
+            let new_line = manuscript.find('第').unwrap();
+            let index = plain.to_native(manuscript[..new_line].encode_utf16().count()).unwrap();
+            SendMessageW(editor, EM_SETSEL, index, index as isize);
+            let pixels = image::RgbaImage::from_pixel(18, 12, image::Rgba([219, 46, 91, 255]));
+            mixed.paste(editor, id, &mut db, pixels).unwrap();
+            let pasted = mixed.snapshot(editor).unwrap();
+            assert!(pasted.body.starts_with("{\\rtf1 原稿} 📝\r\n![貼上圖片](paperroom-attachment:"));
+            assert!(pasted.body.ends_with("第二行"));
+            assert_eq!(mixed_note_editor::selection(editor), index + 1..index + 1);
+            SendMessageW(editor, EM_REPLACESEL, 1, wide("接著寫📝").as_ptr() as isize);
+            let mixed_body = mixed.snapshot(editor).unwrap().body;
+            assert!(mixed_body.ends_with(")接著寫📝第二行"));
+            let note = db.note(id).unwrap().unwrap();
+            db.save(id, note.version, &note.row.title, &mixed_body.replace("\r\n", "\n")).unwrap();
+            assert!(mixed.load(editor, &db.note(id).unwrap().unwrap(), &db));
+            assert_eq!(mixed.snapshot(editor).unwrap().body, mixed_body);
+            SendMessageW(editor, EM_SETSEL, index, (index + 1) as isize);
+            SendMessageW(editor, EM_REPLACESEL, 1, wide("").as_ptr() as isize);
+            assert!(!mixed.snapshot(editor).unwrap().body.contains("paperroom-attachment:"));
+            const EM_NATIVE_UNDO: u32 = EM_UNDO;
+            SendMessageW(editor, EM_NATIVE_UNDO, 0, 0);
+            assert_eq!(mixed.snapshot(editor).unwrap().body, mixed_body);
             assert_ne!(DestroyWindow(host), 0);
         }
     }

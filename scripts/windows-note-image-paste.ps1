@@ -325,7 +325,7 @@ try {
     $prefix = "$before`r`n`r`n"
     $body = "$prefix`r`n`r`n$after"
     [PaperroomImagePasteGui]::Write($editor,$body)
-    $caret = [IntPtr]$prefix.Length
+    $caret = [IntPtr]($prefix.Replace("`n",'').Length)
     [PaperroomImagePasteGui]::Send($editor,0x00B1,$caret,$caret) # EM_SETSEL
     $owner = [Windows.Forms.NativeWindow]::new()
     $owner.CreateHandle([Windows.Forms.CreateParams]::new())
@@ -333,13 +333,28 @@ try {
     if (![PaperroomImagePasteGui]::IsClipboardFormatAvailable(8) -or
         ![PaperroomImagePasteGui]::FocusedEditor($window,$editor)) { throw 'Lost clipboard fixture or real editor focus.' }
     [Windows.Forms.SendKeys]::SendWait('^v')
-    $null = Wait-For 'Ctrl+V to change ordinary note text' {
-        [PaperroomImagePasteGui]::Read($editor).Replace("`r",'') -cne $body.Replace("`r",'')
+    $null = Wait-For 'the image paste saved without leaving the editor' {
+        [PaperroomImagePasteGui]::FocusedEditor($window,$editor) -and
+        [PaperroomImagePasteGui]::Read((Control 116)) -ceq '已儲存至此電腦'
     }
+    if ([PaperroomImagePasteGui]::IsWindowVisible($preview)) { throw 'Image paste forced a separate preview pane.' }
     Assert-DisplayedOrder $editor
     $editable = Measure-VisibleFixture $editor '02-pasted-editing'
+    Assert-FixturePixels $editable 'same editing surface'
+    $continued = 'PAPERROOM_QA_CONTINUED'
+    [Windows.Forms.SendKeys]::SendWait("{ENTER}$continued")
+    $null = Wait-For 'physical typing after the image in the same active editor' {
+        [PaperroomImagePasteGui]::FocusedEditor($window,$editor) -and
+        [PaperroomImagePasteGui]::Read($editor).Contains($continued)
+    }
+    $null = Wait-For 'autosave after physical typing' {
+        [PaperroomImagePasteGui]::Read((Control 116)) -ceq '已儲存至此電腦'
+    }
+    $continuedPixels = Measure-VisibleFixture $editor '02b-typed-below-image'
+    Assert-FixturePixels $continuedPixels 'same editing surface after typing'
     $draft = $null
     if ($RequireDraftPreview) {
+        Command 122
         $null = Wait-For 'automatic mixed-content draft preview during editing' {
             [PaperroomImagePasteGui]::IsWindowVisible($editor) -and
             [PaperroomImagePasteGui]::IsWindowVisible($preview) -and
@@ -371,6 +386,15 @@ try {
     Assert-DisplayedOrder $preview
     $reopened = Measure-VisibleFixture $preview '04-reopened-reading'
     Assert-FixturePixels $reopened 'after process restart'
+    Command 110
+    $editor = Control 104
+    $null = Wait-For 'continued text and original image both available in edit mode after restarting' {
+        [PaperroomImagePasteGui]::FocusedEditor($window,$editor) -and
+        [PaperroomImagePasteGui]::Read($editor).Contains($continued)
+    }
+    $reopenedEditable = Measure-VisibleFixture $editor '05-reopened-editing'
+    Assert-FixturePixels $reopenedEditable 'same editing surface after reopening'
+    Command 110
     $workspaceError = $null
     if ($RequireWorkspaceChrome) {
         try { Assert-WorkspaceChrome }
@@ -389,6 +413,8 @@ try {
         draftPreview=$draft
         editableImagePixelsVerified=$editablePixels
         editableImageObjectOperationsTested=$false
+        physicalTypingAfterImageVerified=$true
+        reopenedEditorPixelsVerified=$true
         readingImageBetweenTextVerified=$true
         baseline=$baseline; editor=$editable; savedReading=$saved; reopenedReading=$reopened
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'result.json') -Encoding utf8

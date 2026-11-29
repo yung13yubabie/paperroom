@@ -682,7 +682,8 @@ function Native-MenuFromKeyboard([int]$OwnerControl, [uint32]$Item, [string]$Cap
     throw "Did not reach the verified keyboard menu command $Caption."
 }
 function Replace-EditorText([IntPtr]$Field, [string]$Text) {
-    $point = [PaperroomHighlightGui]::ControlPoint($window, $process.Id, $Field, 'Edit')
+    $editorClass = if ($Field -eq (Control $window 104)) { 'RICHEDIT50W' } else { 'Edit' }
+    $point = [PaperroomHighlightGui]::ControlPoint($window, $process.Id, $Field, $editorClass)
     [PaperroomHighlightGui]::MouseAction($window, $process.Id, $Field, $point, 0)
     $null = Wait-For 'clicked editor received focus before replacement' {
         [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field)

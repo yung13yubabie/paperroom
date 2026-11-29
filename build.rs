@@ -5,6 +5,11 @@ fn main() {
         return;
     }
 
+    println!("cargo:rerun-if-changed=src/native_note_bitmap.c");
+    cc::Build::new().file("src/native_note_bitmap.c").compile("paperroom_note_bitmap");
+    println!("cargo:rustc-link-lib=ole32");
+    println!("cargo:rustc-link-lib=uuid");
+
     let target = env::var("TARGET").expect("Cargo target");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     let script = out.join("paperroom-version.rc");

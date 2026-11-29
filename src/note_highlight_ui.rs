@@ -61,9 +61,21 @@ impl App {
     }
 
     pub(super) fn render_reading_note(&self, note: &Note, active: bool) -> String {
-        use crate::markdown::{preview, preview_marked};
+        use crate::markdown::preview_with_inline_images;
         use std::borrow::Cow;
-        if !active { return preview(&note.body); }
+        let render = |body: &str, marks: &[Range<usize>]| {
+            let mut remaining = crate::note_clipboard_image::MAX_INLINE_IMAGES;
+            let mut bytes_remaining = 16 * 1024 * 1024;
+            preview_with_inline_images(body, marks, |token| {
+                if remaining == 0 || bytes_remaining == 0 { return None; }
+                remaining -= 1; // Failed or repeated locators also count against the work budget.
+                let bytes = self.notebook.inline_image_bytes(note.row.id, token).ok().flatten()?;
+                if bytes.len() > bytes_remaining { bytes_remaining = 0; return None; }
+                bytes_remaining -= bytes.len();
+                crate::note_clipboard_image::rtf_bitmap(&bytes).ok()
+            })
+        };
+        if !active { return render(&note.body, &[]); }
         let (mut marks, mut warning) = match self.notebook.note_highlights(note.row.id, &note.body) {
             Ok(marks) => (marks, ""),
             Err(_) => (Vec::new(), "\n\n無法載入螢光標記。請重開這篇筆記。"),
@@ -79,7 +91,7 @@ impl App {
             }
         }
         if !warning.is_empty() { display.to_mut().push_str(warning); }
-        preview_marked(&display, &marks)
+        render(&display, &marks)
     }
 }
 

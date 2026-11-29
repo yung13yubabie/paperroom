@@ -7,6 +7,8 @@ mod heptabase_preview;
 #[cfg(any(windows, test))]
 mod board_image_dib;
 #[cfg(any(windows, test))]
+mod note_clipboard_image;
+#[cfg(any(windows, test))]
 mod canvas;
 #[cfg(any(windows, test))]
 mod canvas_projection;
@@ -30,6 +32,10 @@ mod pdf_render;
 mod about_notices;
 #[cfg(windows)]
 mod dialog;
+#[cfg(any(windows, test))]
+mod reading_layout;
+#[cfg(any(windows, test))]
+mod navigation_motion_palette;
 #[cfg(windows)]
 mod window;
 

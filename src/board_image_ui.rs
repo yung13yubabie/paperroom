@@ -5,7 +5,7 @@ use crate::store::board_images::{BoardImageInput, ImageSize, decode_image};
 use crate::store::Card;
 use image::ImageEncoder;
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
 };
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
@@ -63,6 +63,10 @@ impl Drop for LockedGlobal {
 
 fn clipboard_pixels(hwnd: HWND) -> Result<image::RgbaImage> {
     let clipboard = Clipboard::open(hwnd)?;
+    dib_pixels(&clipboard)
+}
+
+fn dib_pixels(clipboard: &Clipboard) -> Result<image::RgbaImage> {
     let mut failure = None;
     for format in [DIB_V5, DIB] {
         if clipboard.has(format) {
@@ -73,6 +77,42 @@ fn clipboard_pixels(hwnd: HWND) -> Result<image::RgbaImage> {
         }
     }
     Err(failure.unwrap_or_else(|| "剪貼簿內沒有可讀取的點陣圖片。請複製圖片本身後再貼上。".into()))
+}
+
+const UNICODE_TEXT: u32 = 13;
+
+pub(super) fn note_clipboard_image_format() -> Option<u32> {
+    let png = unsafe { RegisterClipboardFormatW(wide("PNG").as_ptr()) };
+    let has_format = |format: u32| format != 0 && unsafe { IsClipboardFormatAvailable(format) != 0 };
+    // CF_UNICODETEXT includes system-synthesized CF_TEXT and CF_OEMTEXT.
+    // Text wins when the copying app supplies both an image and a text representation.
+    (!has_format(UNICODE_TEXT) && [png, DIB_V5, DIB].into_iter().any(has_format)).then_some(png)
+}
+
+/// Returning None leaves the native editor unchanged if formats change before opening.
+pub(super) fn note_clipboard_pixels(hwnd: HWND, png: u32) -> Result<Option<image::RgbaImage>> {
+    let clipboard = Clipboard::open(hwnd)?;
+    if clipboard.has(UNICODE_TEXT) {
+        return Ok(None);
+    }
+    let png_error = if png != 0 && clipboard.has(png) {
+        match clipboard.read(png, 8 * 1024 * 1024, |data| {
+            if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err("剪貼簿 PNG 格式不正確。".into());
+            }
+            decode_image(data)
+        }) {
+            Ok(image) => return Ok(Some(image)),
+            Err(error) => Some(error),
+        }
+    } else { None };
+    if clipboard.has(DIB_V5) || clipboard.has(DIB) {
+        return dib_pixels(&clipboard).map(Some);
+    }
+    match png_error {
+        Some(error) => Err(error),
+        None => Ok(None), // Clipboard contents changed before OpenClipboard succeeded.
+    }
 }
 
 fn clipboard_files(hwnd: HWND) -> Result<Vec<PathBuf>> {
@@ -125,6 +165,15 @@ fn thumbnail(data: &[u8]) -> Result<BoardImageThumbnail> {
 fn thumbnail_distance(top: i32, bottom: i32, viewport_height: i32) -> Option<i32> {
     let distance = (-bottom).max(top - viewport_height).max(0);
     (distance <= viewport_height).then_some(distance)
+}
+
+impl Extras {
+    pub(super) fn release_hidden_board_thumbnails(&mut self) {
+        // Decoded pixels belong to the visible board, not to its navigation state.
+        if !self.board || self.workspace.is_some() {
+            self.board_image_thumbs.clear();
+        }
+    }
 }
 
 impl App {
@@ -207,7 +256,7 @@ impl App {
 
     pub(super) fn refresh_board_image_cache(&mut self) {
         if !self.extras.board || self.extras.workspace.is_some() {
-            self.extras.board_image_thumbs.clear();
+            self.extras.release_hidden_board_thumbnails();
             return;
         }
         let area = unsafe { self.board_area() };
@@ -282,6 +331,29 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_board_drops_decoded_thumbnails_on_every_visit() {
+        let mut extras = Extras::default();
+        for id in 1..=5 {
+            extras.board = true;
+            extras.board_image_thumbs.insert(
+                id,
+                Some(BoardImageThumbnail {
+                    width: THUMB_SIDE as i32,
+                    height: THUMB_SIDE as i32,
+                    bgra: vec![0; THUMB_SIDE as usize * THUMB_SIDE as usize * 4],
+                }),
+            );
+
+            extras.release_hidden_board_thumbnails();
+            assert!(extras.board_image_thumbs.contains_key(&id));
+
+            extras.board = false;
+            extras.release_hidden_board_thumbnails();
+            assert!(extras.board_image_thumbs.is_empty());
+        }
+    }
 
     #[test]
     fn preview_geometry_letterboxes_and_preserves_at_least_one_pixel() {

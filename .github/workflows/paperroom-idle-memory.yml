@@ -1,0 +1,43 @@
+name: Paperroom native startup idle sampling
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/paperroom-idle-memory.yml'
+      - 'scripts/windows-idle-memory.ps1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build exact head
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install 1.100.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain install failed' }
+          cargo +1.100.0 build --target x86_64-pc-windows-msvc --release --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Paperroom build failed' }
+      - name: Sample startup and idle without interacting
+        id: idle
+        shell: pwsh
+        run: |
+          ./scripts/windows-idle-memory.ps1 -Exe ./target/x86_64-pc-windows-msvc/release/paperroom.exe -OutputDirectory (Join-Path $env:RUNNER_TEMP 'paperroom-idle')
+      - name: Upload only measurement evidence
+        if: ${{ !cancelled() && (steps.idle.outcome == 'success' || steps.idle.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: paperroom-native-idle-measurement
+          path: |
+            ${{ runner.temp }}/paperroom-idle/*.csv
+            ${{ runner.temp }}/paperroom-idle/summary.json
+          if-no-files-found: error

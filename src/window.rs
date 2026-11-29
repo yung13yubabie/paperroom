@@ -1,5 +1,9 @@
 use crate::archive;
 
+#[path = "popup_ui.rs"]
+mod popup_ui;
+use crate::reading_layout as reading;
+
 #[path = "typed_property_ui.rs"]
 mod typed_property_ui;
 #[path = "vault_edit_ui.rs"]
@@ -10,6 +14,8 @@ mod vault_sync_ui;
 mod vault_search_ui;
 #[path = "navigation_ui.rs"]
 mod navigation_ui;
+#[path = "navigation_motion.rs"]
+mod navigation_motion;
 #[path = "workspace_search_ui.rs"]
 mod workspace_search_ui;
 #[path = "synced_blocks_ui.rs"]
@@ -95,6 +101,7 @@ const SIDE_STATUS: u16 = 118;
 const BOARD: u16 = 119;
 const LINKS: u16 = 120;
 const PREVIEW: u16 = 121;
+const COMPARE: u16 = 122;
 const WM_OPEN_TREE_NOTE: u32 = WM_APP + 1;
 const SAVE_TIMER: usize = 1;
 
@@ -111,13 +118,13 @@ const SS_LEFTNOWORDWRAP: u32 = 0x0000_000c;
 const fn color(r: u32, g: u32, b: u32) -> u32 {
     r | (g << 8) | (b << 16)
 }
-const PAPER: u32 = color(255, 255, 253);
-const SIDEBAR: u32 = color(241, 246, 238);
-const INK: u32 = color(27, 44, 37);
+const PAPER: u32 = color(255, 255, 255);
+const SIDEBAR: u32 = color(244, 247, 245);
+const INK: u32 = color(27, 42, 37);
 const SOFT: u32 = color(81, 103, 92);
 const TEAL: u32 = color(23, 98, 78);
 const MINT: u32 = color(221, 237, 226);
-const LINE: u32 = color(220, 229, 220);
+const LINE: u32 = color(220, 229, 224);
 const AMBER: u32 = color(151, 63, 33);
 
 #[derive(Default)]
@@ -127,6 +134,7 @@ struct Widgets {
     title: HWND,
     body: HWND,
     preview: HWND,
+    compare: HWND,
     all: HWND,
     pinned: HWND,
     trash: HWND,
@@ -156,8 +164,10 @@ struct App {
     editing: bool,
     dirty: bool,
     editor_ready: bool,
+    draft_preview: bool,
     failed: bool,
     view: View,
+    navigation_motion: Option<navigation_motion::NavigationMotion>,
     dpi: u32,
     fonts: Vec<HFONT>,
     brushes: [HBRUSH; 2],
@@ -467,6 +477,7 @@ unsafe fn start() -> Result<()> {
             lpfnWndProc: Some(dispatch),
             hInstance: module,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hIcon: LoadIconW(module, 101usize as *const u16),
             lpszClassName: class.as_ptr(),
             ..std::mem::zeroed()
         };
@@ -507,8 +518,10 @@ unsafe fn start() -> Result<()> {
             editing: false,
             dirty: false,
             editor_ready: false,
+            draft_preview: false,
             failed: false,
             view: View::All,
+            navigation_motion: None,
             dpi: window_dpi(hwnd),
             fonts: Vec::new(),
             brushes: [CreateSolidBrush(PAPER), CreateSolidBrush(SIDEBAR)],
@@ -627,6 +640,7 @@ impl Widgets {
                 child: button("新增子頁", CHILD)?,
                 block: button("插入區塊", BLOCK)?,
                 more: button("更多", MORE)?,
+                compare: button("對照預覽", COMPARE)?,
                 brand: plain("紙間", BRAND)?,
                 crumb: plain("筆記", BREADCRUMB)?,
                 status: plain("", STATUS)?,
@@ -696,16 +710,16 @@ impl App {
             };
             let fonts = vec![
                 make(16, 400),
-                make(38, 700),
-                make(32, 700),
-                make(14, 400),
+                make(36, 700),
+                make(29, 700),
+                make(13, 400),
                 make(18, 400),
             ];
             for (controls, index) in [
                 (
                     vec![
                         w.search, w.tree, w.new, w.files, w.all, w.pinned, w.trash, w.edit,
-                        w.child, w.block, w.more, w.board, w.links,
+                        w.child, w.block, w.more, w.board, w.links, w.compare,
                     ],
                     0,
                 ),
@@ -718,7 +732,8 @@ impl App {
                     SendMessageW(child, WM_SETFONT, fonts[index] as usize, 1);
                 }
             }
-            SendMessageW(w.tree, TVM_SETITEMHEIGHT, self.scaled(34) as usize, 0);
+            SendMessageW(w.search, EM_SETMARGINS, EC_LEFTMARGIN as usize, self.scaled(9) as isize);
+            SendMessageW(w.tree, TVM_SETITEMHEIGHT, self.scaled(32) as usize, 0);
             SendMessageW(w.tree, TVM_SETINDENT, self.scaled(22) as usize, 0);
             for font in self.fonts.drain(..) {
                 DeleteObject(font);
@@ -733,10 +748,8 @@ impl App {
             GetClientRect(self.hwnd, &mut rect);
             let width = rect.right * 96 / self.dpi as i32;
             let height = rect.bottom * 96 / self.dpi as i32;
-            let sidebar = 265;
-            let margin = if width >= 1030 { 65 } else { 38 };
-            let doc_left = sidebar + margin;
-            let doc_width = (width - doc_left - margin).max(1);
+            let column = reading::reading_column(width);
+            let (doc_left, doc_width) = (column.left, column.width);
             let place = |hwnd, x, y, width: i32, height: i32| {
                 MoveWindow(
                     hwnd,
@@ -748,31 +761,35 @@ impl App {
                 );
             };
             let w = &self.widgets;
-            place(w.brand, 22, 24, 140, 49);
-            place(w.files, 166, 33, 76, 34);
-            place(w.search, 20, 87, 224, 30);
-            place(w.new, 20, 130, 224, 38);
-            place(w.all, 20, 187, 63, 30);
-            place(w.pinned, 90, 187, 72, 30);
-            place(w.trash, 169, 187, 75, 30);
-            place(w.tree, 18, 231, 231, height - 330);
-            place(w.board, 20, height - 91, 224, 35);
-            place(w.side_status, 22, height - 39, 220, 25);
-            place(w.crumb, doc_left, 36, doc_width, 23);
-            place(w.title, doc_left, 65, doc_width, 56);
-            place(w.edit, doc_left, 134, 77, 34);
-            place(w.child, doc_left + 84, 134, 98, 34);
-            place(w.block, doc_left + 188, 134, 98, 34);
-            if self.extras.board {
-                place(w.links, doc_left, 62, 102, 32);
-            } else {
-                place(w.links, doc_left + 291, 134, 74, 34);
+            place(w.brand, 60, 26, 91, 44);
+            place(w.files, 158, 31, 74, 36);
+            place(w.search, 18, 84, 214, 32);
+            place(w.new, 18, 129, 214, 40);
+            place(w.all, 18, 186, 61, 32);
+            place(w.pinned, 86, 186, 69, 32);
+            place(w.trash, 162, 186, 70, 32);
+            place(w.tree, 14, 231, 222, height - 327);
+            place(w.board, 18, height - 86, 214, 35);
+            place(w.side_status, 20, height - 38, 212, 24);
+            let header_left = if self.extras.board { reading::SIDEBAR_WIDTH + 38 } else { doc_left };
+            place(w.crumb, header_left, 35, doc_width, 23);
+            place(w.title, doc_left, 63, doc_width, 53);
+            for (control, (offset, size)) in
+                [w.edit, w.child, w.block, w.links, w.more, w.compare].into_iter().zip(reading::TOOLBAR)
+            {
+                if control == w.links && self.extras.board {
+                    place(control, header_left, 62, 102, 32);
+                } else {
+                    place(control, doc_left + offset, reading::TOOLBAR_TOP, size, reading::TOOLBAR_HEIGHT);
+                }
             }
-            place(w.more, doc_left + 370, 134, 70, 34);
-            place(w.body, doc_left, 190, doc_width, height - 241);
-            place(w.preview, doc_left, 190, doc_width, height - 241);
-            place(w.status, doc_left, height - 35, doc_width, 23);
-            place(w.empty, doc_left, 185, doc_width, 50);
+            let body_height = height - reading::BODY_TOP - reading::FOOTER_HEIGHT - 10;
+            let (source, rendered) = reading::editing_panes(width, body_height, self.draft_preview);
+            let place_pane = |handle, p: reading::Pane| place(handle, p.x, p.y, p.w, p.h);
+            place_pane(w.body, source);
+            place_pane(w.preview, rendered.unwrap_or(source));
+            place(w.status, doc_left, height - reading::FOOTER_HEIGHT + 6, doc_width, 23);
+            place(w.empty, doc_left, reading::BODY_TOP, doc_width, 50);
         }
     }
 
@@ -904,6 +921,7 @@ impl App {
         unsafe {
             self.cancel_workspace_drag();
             self.current = note;
+            self.draft_preview = false;
             self.extras.board = false;
             self.extras.workspace = None;
             self.dirty = false;
@@ -914,6 +932,7 @@ impl App {
     }
 
     unsafe fn present(&mut self) {
+        self.extras.release_hidden_board_thumbnails();
         unsafe {
             if !self.extras.board || self.extras.workspace.is_some() {
                 self.cancel_board_shape_drag();
@@ -929,11 +948,13 @@ impl App {
             let note = self.current.as_ref().filter(|_| !board);
             let active = note.is_some_and(|n| n.row.trash_root.is_none());
             let editing = active && self.editing;
+            if !editing { self.draft_preview = false; }
             self.editor_ready = false;
             for (item, visible) in [
                 (w.title, note.is_some()),
                 (w.body, editing),
-                (w.preview, note.is_some() && !editing),
+                (w.preview, note.is_some() && (!editing || self.draft_preview)),
+                (w.compare, editing),
                 (w.empty, note.is_none() && !board),
                 (w.edit, active),
                 (w.child, active),
@@ -961,6 +982,8 @@ impl App {
                 None if board => "白板操作",
                 None => "連結",
             });
+            label(w.compare, if self.draft_preview { "關閉對照" } else { "對照預覽" });
+            if board { self.clear_rendered_note(); }
             if let Some(view) = workspace {
                 label(w.crumb, view.title());
                 label(w.status, view.help());
@@ -976,10 +999,10 @@ impl App {
                     EnableWindow(w.title, i32::from(self.editor_ready));
                     EnableWindow(w.body, i32::from(self.editor_ready));
                     SendMessageW(w.body, EM_EMPTYUNDOBUFFER, 0, 0);
+                    if self.draft_preview { self.paint_draft_preview(); }
+                    else { self.clear_rendered_note(); }
                 } else {
-                    SendMessageW(w.preview, EM_SETREADONLY, 0, 0);
-                    set_rtf(w.preview, &self.render_reading_note(note, active));
-                    SendMessageW(w.preview, EM_SETREADONLY, 1, 0);
+                    self.set_rendered_note(&self.render_reading_note(note, active));
                 }
                 label(w.crumb, &self.breadcrumb(note));
                 label(w.edit, if editing { "閱讀" } else { "編輯" });
@@ -995,6 +1018,7 @@ impl App {
                     },
                 );
             } else {
+                self.clear_rendered_note();
                 label(
                     w.crumb,
                     match self.view {
@@ -1090,6 +1114,7 @@ impl App {
                 Ok((version, title, body)) => {
                     let title = crate::store::clean_title(&title);
                     let changed = note.row.title != title;
+                    let body_changed = note.body != body;
                     note.version = version;
                     note.row.title = title;
                     note.body = body;
@@ -1098,6 +1123,9 @@ impl App {
                     label(self.widgets.status, "已儲存至此電腦");
                     if changed {
                         self.rebuild();
+                    }
+                    if body_changed && self.draft_preview {
+                        self.paint_draft_preview();
                     }
                     true
                 }
@@ -1149,6 +1177,7 @@ impl App {
         unsafe {
             self.mutate(|app| {
                 app.cancel_workspace_drag();
+                let changed = app.view != view;
                 app.view = view;
                 app.current = None;
                 app.extras.board = false;
@@ -1160,6 +1189,7 @@ impl App {
                 } else {
                     app.present();
                 }
+                if changed { app.start_navigation_motion(view); }
                 for button in [app.widgets.all, app.widgets.pinned, app.widgets.trash] {
                     InvalidateRect(button, null(), 1);
                 }
@@ -1184,6 +1214,56 @@ impl App {
                 if self.editing {
                     SetFocus(self.widgets.body);
                 }
+            }
+        }
+    }
+
+    unsafe fn set_rendered_note(&self, rtf: &str) {
+        unsafe {
+            let preview = self.widgets.preview;
+            SendMessageW(preview, EM_SETREADONLY, 0, 0);
+            set_rtf(preview, rtf);
+            SendMessageW(preview, EM_EMPTYUNDOBUFFER, 0, 0);
+            SendMessageW(preview, EM_SETREADONLY, 1, 0);
+        }
+    }
+
+    unsafe fn clear_rendered_note(&self) {
+        unsafe {
+            self.set_rendered_note(r"{\rtf1\ansi }");
+        }
+    }
+
+    unsafe fn paint_draft_preview(&self) {
+        unsafe {
+            if let Some(note) = self.current.as_ref() {
+                self.set_rendered_note(&self.render_reading_note(note, true));
+            }
+        }
+    }
+
+    // Toggle only the preview. Never reload the native editor or disturb its undo buffer.
+    unsafe fn set_draft_preview(&mut self, visible: bool) {
+        unsafe {
+            if !self.editing || !self.editor_ready || self.extras.board {
+                return;
+            }
+            if self.draft_preview == visible { return; }
+            self.draft_preview = visible;
+            if visible { self.paint_draft_preview(); }
+            else { self.clear_rendered_note(); }
+            self.layout();
+            ShowWindow(self.widgets.preview, if visible { SW_SHOW } else { SW_HIDE });
+            label(self.widgets.compare, if visible { "關閉對照" } else { "對照預覽" });
+            InvalidateRect(self.hwnd, null(), 1);
+        }
+    }
+
+    unsafe fn show_image_draft_preview(&mut self) {
+        unsafe {
+            if self.flush(false) {
+                self.set_draft_preview(true);
+                label(self.widgets.status, "圖片已放在正文游標處　已儲存至此電腦");
             }
         }
     }
@@ -1214,6 +1294,12 @@ impl App {
                 NEW => self.new_note(false),
                 CHILD => self.new_note(true),
                 EDIT => self.toggle_edit(),
+                COMPARE => {
+                    if self.flush(true) {
+                        self.set_draft_preview(!self.draft_preview);
+                        SetFocus(self.widgets.body);
+                    }
+                }
                 FILES => self.file_menu(),
                 BLOCK => {
                     self.block_menu(false);
@@ -1917,6 +2003,29 @@ impl App {
                 b'S' => {
                     self.flush(true);
                 }
+                b'V' if msg.hwnd == self.widgets.body && self.editing &&
+                    self.extras.workspace.is_none() && !self.extras.board &&
+                    GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_MENU as i32) >= 0 => {
+                    let Some(note) = self.current.as_ref().filter(|note| note.row.trash_root.is_none())
+                        .map(|note| note.row.id) else { return false };
+                    // Keep normal text paste and avoid decoding a held key repeatedly.
+                    let Some(png) = board_image_ui::note_clipboard_image_format() else { return false };
+                    if (msg.lParam & (1 << 30)) != 0 { return true; }
+                    match board_image_ui::note_clipboard_pixels(self.hwnd, png) {
+                        Ok(None) => return false,
+                        Ok(Some(pixels)) => self.mutate(|app| {
+                            let original = read_text(app.widgets.body)?;
+                            if original.len() > MAX_NOTE_BYTES.saturating_sub(128) {
+                                return Err("正文接近大小上限，無法在游標處插入圖片。".into());
+                            }
+                            let reference = app.notebook.stage_inline_clipboard_image(note, &pixels)?;
+                            app.replace_selection(&reference);
+                            app.show_image_draft_preview();
+                            Ok(())
+                        }),
+                        Err(error) => self.show_error(error),
+                    }
+                }
                 b'E' => self.toggle_edit(),
                 b'Z' if msg.hwnd == self.hwnd && matches!(self.extras.workspace, Some(WorkspaceView::Canvas(_))) => {
                     if let Err(error) = self.undo_canvas() { self.show_error(error); }
@@ -1977,39 +2086,7 @@ unsafe fn set_rtf(hwnd: HWND, value: &str) {
 }
 
 unsafe fn popup(hwnd: HWND, anchor: HWND, point: Option<POINT>, items: &[(usize, &str)]) -> usize {
-    unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return 0;
-        }
-        for (id, title) in items {
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                *id,
-                wide(&title.replace('&', "&&")).as_ptr(),
-            );
-        }
-        let pt = point.unwrap_or_else(|| {
-            let mut r: RECT = std::mem::zeroed();
-            GetWindowRect(anchor, &mut r);
-            POINT {
-                x: r.left,
-                y: r.bottom + 3,
-            }
-        });
-        let selection = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            0,
-            hwnd,
-            null(),
-        );
-        DestroyMenu(menu);
-        selection as usize
-    }
+    unsafe { popup_ui::show(hwnd, anchor, point, items) }
 }
 
 unsafe fn file_dialog(
@@ -2434,11 +2511,7 @@ impl App {
         unsafe {
             let mut rect: RECT = std::mem::zeroed();
             GetClientRect(self.hwnd, &mut rect);
-            rect.left = self.scaled(if rect.right >= self.scaled(1030) {
-                330
-            } else {
-                303
-            });
+            rect.left = self.scaled(reading::SIDEBAR_WIDTH + 38);
             rect.top = self.scaled(100);
             rect.right -= self.scaled(27);
             rect.bottom -= self.scaled(49);
@@ -2615,7 +2688,7 @@ impl App {
         unsafe {
             let board = self.board_id();
             let mut items = vec![
-                (1, "移出白板"), (2, "與另一張卡片連線…"), (3, "移除連線…"), (4, "設定分區…"),
+                (2, "與另一張卡片連線…"), (4, "設定分區…"),
             ];
             if self.notebook.is_pdf_excerpt(id)? {
                 items.push((5, "開啟 PDF 摘錄來源"));
@@ -2632,6 +2705,7 @@ impl App {
             items.push((8,"查看這張卡片的其他白板位置…"));
             items.push((9,"定位連線另一端…"));
             items.push((10,"在集合中定位這張卡片…"));
+            items.extend([popup_ui::DIVIDER, (3, "移除連線…"), (1, "移出白板")]);
             let action = popup(self.hwnd, null_mut(), Some(point), &items);
             if action == 10 { return self.show_card_collections(&origin); }
             if action == 8 { return self.show_other_card_locations(origin); }
@@ -2676,33 +2750,50 @@ impl App {
             let mut rect: RECT = std::mem::zeroed();
             GetClientRect(self.hwnd, &mut rect);
             FillRect(dc, &rect, self.brushes[0]);
-            let divider = self.scaled(265);
+            let divider = self.scaled(reading::SIDEBAR_WIDTH);
             let mut side = RECT {
                 right: divider,
                 ..rect
             };
             FillRect(dc, &side, self.brushes[1]);
+            let brand_icon = GetClassLongPtrW(self.hwnd, GCLP_HICON) as HICON;
+            if !brand_icon.is_null() {
+                DrawIconEx(dc, self.scaled(19), self.scaled(30), brand_icon,
+                    self.scaled(31), self.scaled(31), 0, null_mut(), DI_NORMAL);
+            }
             side.left = divider;
             side.right = divider + 1;
             fill(dc, &side, LINE);
             if self.extras.board {
                 self.paint_board(dc);
             } else if self.current.is_some() {
-                let note_margin = self.scaled(if rect.right >= self.scaled(1030) {
-                    65
-                } else {
-                    38
-                });
+                let column = reading::reading_column(rect.right * 96 / self.dpi as i32);
+                let rule_y = self.scaled(reading::NOTE_RULE_TOP);
                 fill(
                     dc,
                     &RECT {
-                        left: divider + note_margin,
-                        top: self.scaled(181),
-                        right: rect.right - note_margin,
-                        bottom: self.scaled(181) + 1,
+                        left: self.scaled(column.left),
+                        top: rule_y,
+                        right: self.scaled(column.left + column.width),
+                        bottom: rule_y + 1,
                     },
                     LINE,
                 );
+                if self.draft_preview {
+                    let logical_width = rect.right * 96 / self.dpi as i32;
+                    let height = rect.bottom * 96 / self.dpi as i32 - reading::BODY_TOP - reading::FOOTER_HEIGHT - 10;
+                    let (source, rendered) = reading::editing_panes(logical_width, height, true);
+                    if let Some(rendered) = rendered {
+                        let split = if source.y == rendered.y {
+                            let x = self.scaled((source.x + source.w + rendered.x) / 2);
+                            RECT { left: x, right: x + 1, top: self.scaled(source.y), bottom: self.scaled(source.y + source.h) }
+                        } else {
+                            let y = self.scaled((source.y + source.h + rendered.y) / 2);
+                            RECT { left: self.scaled(source.x), right: self.scaled(source.x + source.w), top: y, bottom: y + 1 }
+                        };
+                        fill(dc, &split, LINE);
+                    }
+                }
             }
             EndPaint(self.hwnd, &ps);
         }
@@ -2905,7 +2996,14 @@ impl App {
                 },
             );
             let set_brush = CreateSolidBrush(background);
-            let pen = CreatePen(PS_SOLID, 1, if accent { background } else { LINE });
+            let border = if accent {
+                background
+            } else if picked && !disabled && !pressed {
+                navigation_motion::navigation_border(LINE, TEAL, self.navigation_motion, draw.CtlID as u16)
+            } else {
+                LINE
+            };
+            let pen = CreatePen(PS_SOLID, 1, border);
             let prior_brush = SelectObject(draw.hDC, set_brush);
             let prior_pen = SelectObject(draw.hDC, pen);
             RoundRect(
@@ -2922,6 +3020,24 @@ impl App {
             DeleteObject(set_brush);
             DeleteObject(pen);
             let mut target = r;
+            if matches!(draw.CtlID as u16, FILES | BOARD) {
+                let id = draw.CtlID as u16;
+                let label = text(draw.hwndItem);
+                let old_font = SelectObject(draw.hDC, self.fonts[0]);
+                let mut measured: SIZE = std::mem::zeroed();
+                let utf16 = wide(&label);
+                let measured_ok = GetTextExtentPoint32W(draw.hDC, utf16.as_ptr(),
+                    (utf16.len() - 1) as i32, &mut measured) != 0;
+                SelectObject(draw.hDC, old_font);
+                if measured_ok && r.right - r.left >= measured.cx + self.scaled(30) {
+                    let glyph = self.scaled(15);
+                    let gap = self.scaled(7);
+                    let left = r.left + (r.right - r.left - measured.cx - glyph - gap) / 2;
+                    let top = r.top + (r.bottom - r.top - glyph) / 2;
+                    draw_launch_glyph(draw.hDC, id, left, top, glyph, foreground);
+                    target.left += glyph + gap;
+                }
+            }
             draw_text(
                 draw.hDC,
                 self.fonts[0],
@@ -2931,10 +3047,43 @@ impl App {
                 DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
             if draw.itemState & ODS_FOCUS != 0 {
-                InflateRect(&mut target, -self.scaled(3), -self.scaled(3));
-                DrawFocusRect(draw.hDC, &target);
+                let mut focus = r;
+                InflateRect(&mut focus, -self.scaled(3), -self.scaled(3));
+                DrawFocusRect(draw.hDC, &focus);
             }
         }
+    }
+}
+
+// Icons are supplementary: the native button keeps its visible and accessible label.
+unsafe fn draw_launch_glyph(dc: HDC, id: u16, left: i32, top: i32, size: i32, tone: u32) {
+    unsafe {
+        let stroke = CreatePen(PS_SOLID, (size / 10).max(1), tone);
+        if stroke.is_null() { return; }
+        let old = SelectObject(dc, stroke);
+        if !old.is_null() {
+            let mut cursor: POINT = std::mem::zeroed();
+            MoveToEx(dc, left, top, &mut cursor);
+            let line = |path: &[(i32, i32)]| {
+                let at = |(x, y): (i32, i32)| (left + x * size / 16, top + y * size / 16);
+                let (x, y) = at(path[0]);
+                MoveToEx(dc, x, y, null_mut());
+                for &point in &path[1..] {
+                    let (x, y) = at(point);
+                    LineTo(dc, x, y);
+                }
+            };
+            if id == FILES {
+                line(&[(1, 13), (1, 4), (6, 4), (8, 6), (15, 6), (15, 13), (1, 13)]);
+            } else {
+                line(&[(1, 3), (15, 3), (15, 13), (1, 13), (1, 3)]);
+                line(&[(6, 3), (6, 13)]);
+                line(&[(10, 3), (10, 13)]);
+            }
+            MoveToEx(dc, cursor.x, cursor.y, null_mut());
+            SelectObject(dc, old);
+        }
+        DeleteObject(stroke);
     }
 }
 
@@ -2991,6 +3140,7 @@ unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_SIZE => {
                 if let Ok(mut app) = state.try_borrow_mut() {
+                    if wp as u32 == SIZE_MINIMIZED { app.stop_navigation_motion(); }
                     app.layout();
                     if app.extras.board && app.extras.workspace.is_none() {
                         app.refresh_board_image_cache();
@@ -3077,6 +3227,20 @@ unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 return 0;
             }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                KillTimer(hwnd, navigation_motion::NAV_MOTION_TIMER);
+                if let Ok(mut app) = state.try_borrow_mut() {
+                    app.stop_navigation_motion();
+                }
+            }
+            WM_TIMER if wp == navigation_motion::NAV_MOTION_TIMER => {
+                // One shot: re-arm only while an active frame can actually be rendered.
+                KillTimer(hwnd, navigation_motion::NAV_MOTION_TIMER);
+                if let Ok(mut app) = state.try_borrow_mut() {
+                    app.tick_navigation_motion();
+                }
+                return 0;
+            }
             WM_TIMER if wp == workspace_ui::PDF_TIMER => {
                 if let Ok(mut app) = state.try_borrow_mut() {
                     app.workspace_timer();
@@ -3115,6 +3279,7 @@ unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 return 0;
             }
             WM_NCDESTROY => {
+                KillTimer(hwnd, navigation_motion::NAV_MOTION_TIMER);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 PostQuitMessage(0);
             }
@@ -3256,6 +3421,35 @@ mod tests {
 
             SendMessageW(widgets.body, EM_REPLACESEL, 1, wide("〔📝〕").as_ptr() as isize);
             assert_eq!(read_text(widgets.body).unwrap(), projected.replace('📝', "〔📝〕"));
+
+            // Native EDIT owns the anchor's undo; native RichEdit must recognize an
+            // actual object among the surrounding words, not display an alt label.
+            assert!(load_editor_text(widgets.body, "BEFORE AFTER"));
+            SendMessageW(widgets.body, EM_SETSEL, 7, 7);
+            let token = "b".repeat(64);
+            let marker = format!("![INLINE_IMAGE_FALLBACK](paperroom-attachment:{token})");
+            SendMessageW(widgets.body, EM_REPLACESEL, 1, wide(&marker).as_ptr() as isize);
+            let source = read_text(widgets.body).unwrap();
+            assert_eq!(source, format!("BEFORE {marker}AFTER"));
+            let screenshot = image::RgbaImage::from_pixel(18, 12, image::Rgba([219, 46, 91, 255]));
+            let png = crate::note_clipboard_image::encode_png(&screenshot, 16384).unwrap();
+            let rtf = crate::markdown::preview_with_inline_images(&source, &[], |id| {
+                assert_eq!(id, token);
+                crate::note_clipboard_image::rtf_bitmap(&png).ok()
+            });
+            SendMessageW(widgets.preview, EM_SETREADONLY, 0, 0);
+            set_rtf(widgets.preview, &rtf);
+            // GETTEXTEX with GT_RAWTEXT returns the RichEdit object replacement marker.
+            #[repr(C)]
+            struct GetTextEx { cb: u32, flags: u32, codepage: u32, default_char: *const u8, used_default: *mut i32 }
+            let mut raw = [0u16; 256];
+            let request = GetTextEx { cb: (raw.len() * 2) as u32, flags: 4, codepage: 1200, default_char: null(), used_default: null_mut() };
+            let count = SendMessageW(widgets.preview, WM_USER + 94, (&raw const request) as usize, raw.as_mut_ptr() as isize);
+            assert!(count > 0 && (count as usize) < raw.len());
+            let actual = String::from_utf16(&raw[..count as usize]).unwrap();
+            assert!(actual.contains("BEFORE \u{fffc}AFTER"), "{actual:?}");
+            SendMessageW(widgets.body, EM_UNDO, 0, 0);
+            assert_eq!(read_text(widgets.body).unwrap(), "BEFORE AFTER");
             assert_ne!(DestroyWindow(host), 0);
         }
     }

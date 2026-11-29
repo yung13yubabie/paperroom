@@ -24,7 +24,7 @@
 
 ## 已實裝待真實來源
 
-- **檔案 → 檢查 Heptabase All-Data ZIP（唯讀）** 直接檢查 ZIP 中單一 `All-Data.json`，不用解壓，也不經 JSON Canvas。檢查卡片、白板、位置、同板連線、檔案記錄與未辨識的頂層欄位；不會以同名標題猜配，不讀附件內容，且不寫入工作區。ZIP 上限 120 MB，資料 JSON 上限 8 MB，已辨識集合合計上限 50,000 筆。
+- **檔案 → 檢查 Heptabase All-Data ZIP（唯讀）** 直接檢查 ZIP 中單一 `All-Data.json`，不用解壓，也不經 JSON Canvas。檢查卡片、白板、位置、同板連線、檔案記錄與未辨識的頂層欄位；不會以同名標題猜配，不讀附件內容，且不寫入工作區。唯讀檢查使用檔案尋址，可讀取不超過 2 GiB 的單一 ZIP；中央目錄最多 8 MiB、15,000 項，資料 JSON 解壓後最多 8 MiB，已辨識集合合計最多 50,000 筆。不會展開附件、內嵌 ZIP 或放寬其他匯入功能的大小限制。檔案若正在匯出或同步，請等完成再檢查。支援一般 ZIP 或帶固定長度結尾的單卷 ZIP64；不接受分卷、含額外結尾欄位的 ZIP64 或不符合目錄邊界的檔案。
 - [官方說明](https://support.heptabase.com/en/articles/10364279-business-sustainability-and-data-portability)只證明備份包含此 JSON；欄位辨識參考[公開轉換器的固定版本](https://github.com/memocubee/heptabase-to-obsidian-canvas/blob/dddb3ab08ad08a647fc2e77c063f21d6d6999882/heptabase_to_obsidian.py#L171-L315)，並非原廠規格。以紙間自建 ZIP 測試解析及 ID 配對，尚未用原廠 ZIP 或 Windows 10／11 介面驗收。此入口不還原筆記、白板或檔案。
 
 - 可匯入原廠備份中可辨認的 Markdown 部分。合成包已驗，待用獲准的原廠備份核對實際檔名、巢狀頁、附件及正文。[Heptabase 資料可攜性](https://support.heptabase.com/en/articles/10364279-business-sustainability-and-data-portability)

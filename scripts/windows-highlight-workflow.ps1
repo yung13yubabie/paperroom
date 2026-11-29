@@ -424,6 +424,13 @@ public static class PaperroomHighlightGui {
             if (GetAsyncKeyState(modifier) < 0) throw new InvalidOperationException("An input modifier is held.");
         SendPhysical(new[] { Key(key, 0, 0), Key(key, 0, 2) });
     }
+    public static void SelectAllEditorText(IntPtr owner, uint pid, IntPtr edit) {
+        if (!EditorHasFocus(owner, pid, edit))
+            throw new InvalidOperationException("Expected the owned editor before Ctrl+A.");
+        foreach (int modifier in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
+            if (GetAsyncKeyState(modifier) < 0) throw new InvalidOperationException("An input modifier is held.");
+        SendPhysical(new[] { Key(0x11, 0, 0), Key(0x41, 0, 0), Key(0x41, 0, 2), Key(0x11, 0, 2) });
+    }
     public static void CanvasUndoKey(IntPtr owner, uint pid) {
         if (!ForegroundIsOwned(owner, pid) || DialogFocus(owner) != owner)
             throw new InvalidOperationException("Expected the drawing surface to have focus before Ctrl+Z.");
@@ -688,8 +695,25 @@ function Replace-EditorText([IntPtr]$Field, [string]$Text) {
     $null = Wait-For 'clicked editor received focus before replacement' {
         [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field)
     }
-    [void][PaperroomHighlightGui]::Send($Field, 0x00B1, [IntPtr]::Zero, [IntPtr](-1))
-    [PaperroomHighlightGui]::TapKey($window, $process.Id, 0x08)
+    if ($editorClass -eq 'RICHEDIT50W') {
+        $before = [PaperroomHighlightGui]::Read($Field)
+        $expectedEnd = $before.Replace("`r`n", "`r").Length
+        [PaperroomHighlightGui]::SelectAllEditorText($window, $process.Id, $Field)
+        $null = Wait-For "Ctrl+A selected the entire editor (0..$expectedEnd)" {
+            $span = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+            [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field) -and
+                ($span -band 0xffff) -eq 0 -and ($span -shr 16) -eq $expectedEnd
+        }
+        [PaperroomHighlightGui]::TapKey($window, $process.Id, 0x08)
+        $null = Wait-For 'physical Backspace cleared the editor before typing' {
+            [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field) -and
+                [PaperroomHighlightGui]::Read($Field).Length -eq 0
+        }
+        Write-Host "Verified native Ctrl+A selection and empty editor before replacement."
+    } else {
+        [void][PaperroomHighlightGui]::Send($Field, 0x00B1, [IntPtr]::Zero, [IntPtr](-1))
+        [PaperroomHighlightGui]::TapKey($window, $process.Id, 0x08)
+    }
     if ($Text.Length -gt 0) { [PaperroomHighlightGui]::TypeEditorText($window, $process.Id, $Field, $Text) }
     $expected = $Text.Replace("`n", "`r`n")
     try {

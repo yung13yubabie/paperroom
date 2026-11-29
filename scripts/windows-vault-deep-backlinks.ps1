@@ -60,18 +60,28 @@ function Test-LinkOccurrence([string]$Path,[string[]]$Expected,[int]$Ordinal,[st
     $labels=@(Collection-MenuLabels)
     if (($labels -join "`n") -cne ($Expected -join "`n")) {throw "Wrong occurrences for $Path. Actual rows: $labels"}
     Native-Menu 120 $Ordinal $labels[$Ordinal-1] -MenuOpen
-    $null=Wait-For 'original Markdown source and exact UTF-16 selection' {
-        $field=Control $window 104
-        if (![PaperroomHighlightGui]::IsWindowVisible($field) -or
-            [PaperroomHighlightGui]::Read((Control $window 103)) -cne 'Index' -or
-            [PaperroomHighlightGui]::Read((Control $window 116)) -cne '已定位 Vault 反向連結原文。') {return $false}
-        $body=[PaperroomHighlightGui]::Read($field)
-        $start=$body.IndexOf($Raw,[StringComparison]::Ordinal)
-        for ($i=1;$i -lt $Occurrence -and $start -ge 0;$i++) {
-            $start=$body.IndexOf($Raw, $start+$Raw.Length,[StringComparison]::Ordinal)
-        }
+    $field=Control $window 104
+    $null=Wait-For 'backlink opened the original Markdown note' {
+        [PaperroomHighlightGui]::IsWindowVisible($field) -and
+        [PaperroomHighlightGui]::Read((Control $window 103)) -ceq 'Index' -and
+        [PaperroomHighlightGui]::Read((Control $window 116)) -ceq '已定位 Vault 反向連結原文。'
+    }
+    $body=[PaperroomHighlightGui]::Read($field)
+    # WM_GETTEXT may expand CRLF, whereas RichEdit native positions use one CR
+    # per paragraph. Independently check the whole source before checking selection.
+    $canonical=$body.Replace("`r`n","`n").Replace("`r","`n")
+    $expected=($sourceLines -join "`n")
+    if ($canonical -cne $expected) {throw 'Displayed Markdown body differs from the fixture'}
+    $class=[PaperroomHighlightGui]::Kind($field)
+    $native=if ($class.StartsWith('RichEdit',[StringComparison]::OrdinalIgnoreCase)) { $expected } else { $sourceLines -join "`r`n" }
+    $start=$native.IndexOf($Raw,[StringComparison]::Ordinal)
+    for ($i=1;$i -lt $Occurrence -and $start -ge 0;$i++) {
+        $start=$native.IndexOf($Raw, $start+$Raw.Length,[StringComparison]::Ordinal)
+    }
+    if ($start -lt 0) {throw 'Expected backlink occurrence missing from fixture'}
+    $null=Wait-For 'exact native backlink UTF-16 selection' {
         $selection=[PaperroomHighlightGui]::Send($field,0x00B0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
-        $start -ge 0 -and ($selection -band 0xffff) -eq $start -and (($selection -shr 16) -band 0xffff) -eq ($start+$Raw.Length)
+        ($selection -band 0xffff) -eq $start -and (($selection -shr 16) -band 0xffff) -eq ($start+$Raw.Length)
     }
 }
 $mainRows=@('Index.md　第 2 行　[first](A/Target.md)','Index.md　第 3 行　[repeat](A/Target.md)','Index.md　第 3 行　[repeat](A/Target.md)　（本行第 2 處）')

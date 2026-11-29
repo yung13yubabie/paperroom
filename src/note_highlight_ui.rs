@@ -23,7 +23,7 @@ impl App {
             return Err("請先開啟使用中筆記的編輯器。".into());
         }
         let title = unsafe { read_text(self.widgets.title)? };
-        let body = unsafe { read_text(self.widgets.body)? };
+        let body = unsafe { self.mixed_editor.snapshot(self.widgets.body)?.body };
         if self.dirty || self.failed || title != note.row.title || body != editor_projection(&note.body) {
             return Err("編輯器與目前儲存版本不同。請等修改儲存完成後再執行標記。".into());
         }
@@ -47,7 +47,9 @@ impl App {
                 let count = self.notebook.clear_note_highlights(id, note.version, &note.body, &approved)?;
                 label(self.widgets.status, &format!("已清除 {count} 個螢光標記。"));
             } else {
-                let selection = source_selection(self.widgets.body)?;
+                let native = source_selection(self.widgets.body)?;
+                let snapshot = self.mixed_editor.snapshot(self.widgets.body)?;
+                let selection = snapshot.to_source(native.start)..snapshot.to_source(native.end);
                 let added = self.notebook.toggle_note_highlight(id, note.version, &note.body, &editor, selection)?;
                 SetFocus(self.widgets.body);
                 label(self.widgets.status, if added {
@@ -61,9 +63,21 @@ impl App {
     }
 
     pub(super) fn render_reading_note(&self, note: &Note, active: bool) -> String {
-        use crate::markdown::{preview, preview_marked};
+        use crate::markdown::preview_with_inline_images;
         use std::borrow::Cow;
-        if !active { return preview(&note.body); }
+        let render = |body: &str, marks: &[Range<usize>]| {
+            let mut remaining = crate::note_clipboard_image::MAX_INLINE_IMAGES;
+            let mut bytes_remaining = 16 * 1024 * 1024;
+            preview_with_inline_images(body, marks, |token| {
+                if remaining == 0 || bytes_remaining == 0 { return None; }
+                remaining -= 1; // Failed or repeated locators also count against the work budget.
+                let bytes = self.notebook.inline_image_bytes(note.row.id, token).ok().flatten()?;
+                if bytes.len() > bytes_remaining { bytes_remaining = 0; return None; }
+                bytes_remaining -= bytes.len();
+                crate::note_clipboard_image::rtf_bitmap(&bytes).ok()
+            })
+        };
+        if !active { return render(&note.body, &[]); }
         let (mut marks, mut warning) = match self.notebook.note_highlights(note.row.id, &note.body) {
             Ok(marks) => (marks, ""),
             Err(_) => (Vec::new(), "\n\n無法載入螢光標記。請重開這篇筆記。"),
@@ -79,7 +93,7 @@ impl App {
             }
         }
         if !warning.is_empty() { display.to_mut().push_str(warning); }
-        preview_marked(&display, &marks)
+        render(&display, &marks)
     }
 }
 
@@ -153,7 +167,8 @@ mod tests {
             let note = db.note(id)?.unwrap();
             let projected_editor = editor_projection(manuscript);
             assert!(load_editor_text(widgets.body, &projected_editor));
-            let text = read_text(widgets.body)?;
+            let mixed = mixed_note_editor::MixedEditor::default();
+            let text = mixed.snapshot(widgets.body)?.body;
             let chosen = "選詞📝";
             let first = text[..text.find(chosen).unwrap()].encode_utf16().count();
             let end = first + chosen.encode_utf16().count();
@@ -175,7 +190,7 @@ mod tests {
             assert_eq!(selection_background(widgets.preview, rendered_first..rendered_last), Some(color(255, 232, 131)));
             assert_eq!(selection_background(widgets.preview, 0..1), None);
             assert_eq!(selection_background(widgets.preview, next..next + 1), None);
-            assert_eq!(read_text(widgets.body)?, projected_editor);
+            assert_eq!(mixed.snapshot(widgets.body)?.body, projected_editor);
             assert_ne!(DestroyWindow(host), 0);
             FreeLibrary(rich_edit);
         }

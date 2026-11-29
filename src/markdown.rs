@@ -12,6 +12,15 @@ pub fn preview(body: &str) -> String {
 }
 
 pub(crate) fn preview_marked(body: &str, marks: &[Range<usize>]) -> String {
+    preview_with_inline_images(body, marks, |_| None)
+}
+
+/// The resolver accepts only strict local content tokens and returns app-generated RTF.
+pub(crate) fn preview_with_inline_images(
+    body: &str,
+    marks: &[Range<usize>],
+    mut image: impl FnMut(&str) -> Option<String>,
+) -> String {
     let mut out = String::from(concat!(
         r"{\rtf1\ansi\uc1\deff0",
         r"{\fonttbl{\f0 Microsoft JhengHei UI;}{\f1 Consolas;}}",
@@ -28,7 +37,16 @@ pub(crate) fn preview_marked(body: &str, marks: &[Range<usize>]) -> String {
             | Options::ENABLE_GFM,
     );
     let mut list = Vec::<Option<u64>>::new();
+    let mut skip_alt = 0;
     for (event, range) in parser.into_offset_iter() {
+        if skip_alt != 0 {
+            match event {
+                Event::Start(Tag::Image { .. }) => skip_alt += 1,
+                Event::End(TagEnd::Image) => skip_alt -= 1,
+                _ => {}
+            }
+            continue;
+        }
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 let size = match level {
@@ -75,7 +93,14 @@ pub(crate) fn preview_marked(body: &str, marks: &[Range<usize>]) -> String {
             Event::Start(Tag::Emphasis) => out.push_str(r"{\i "),
             Event::Start(Tag::Strikethrough) => out.push_str(r"{\strike "),
             Event::Start(Tag::Link { .. }) => out.push_str(r"{\ul\cf2 "),
-            Event::Start(Tag::Image { .. }) => out.push_str(r"{\i\cf3 "),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                if let Some(picture) = crate::note_clipboard_image::local_image_id(&dest_url).and_then(&mut image) {
+                    out.push_str(&picture);
+                    skip_alt = 1;
+                } else {
+                    out.push_str(r"{\i\cf3 ");
+                }
+            }
             Event::End(
                 TagEnd::Strong
                 | TagEnd::Emphasis

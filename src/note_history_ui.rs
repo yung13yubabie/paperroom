@@ -47,7 +47,7 @@ impl App {
                     return Err("編輯器尚未就緒，請重新開啟筆記。".into());
                 }
                 let title = read_text(self.widgets.title)?;
-                let body = read_text(self.widgets.body)?;
+                let body = self.mixed_editor.snapshot(self.widgets.body)?.body;
                 let projected = note_highlight_ui::editor_projection(&current.body);
                 if self.dirty || self.failed || title != current.row.title || body != projected {
                     let body = if body == projected { current.body.clone() }

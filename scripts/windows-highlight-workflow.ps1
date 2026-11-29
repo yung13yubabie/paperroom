@@ -144,7 +144,7 @@ public static class PaperroomHighlightGui {
         GetWindowTextW(hwnd, text, text.Capacity);
         return text.ToString();
     }
-    private static string Kind(IntPtr hwnd) {
+    public static string Kind(IntPtr hwnd) {
         var text = new StringBuilder(128);
         GetClassNameW(hwnd, text, text.Capacity);
         return text.ToString();
@@ -424,6 +424,13 @@ public static class PaperroomHighlightGui {
             if (GetAsyncKeyState(modifier) < 0) throw new InvalidOperationException("An input modifier is held.");
         SendPhysical(new[] { Key(key, 0, 0), Key(key, 0, 2) });
     }
+    public static void SelectAllEditorText(IntPtr owner, uint pid, IntPtr edit) {
+        if (!EditorHasFocus(owner, pid, edit))
+            throw new InvalidOperationException("Expected the owned editor before Ctrl+A.");
+        foreach (int modifier in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
+            if (GetAsyncKeyState(modifier) < 0) throw new InvalidOperationException("An input modifier is held.");
+        SendPhysical(new[] { Key(0x11, 0, 0), Key(0x41, 0, 0), Key(0x41, 0, 2), Key(0x11, 0, 2) });
+    }
     public static void CanvasUndoKey(IntPtr owner, uint pid) {
         if (!ForegroundIsOwned(owner, pid) || DialogFocus(owner) != owner)
             throw new InvalidOperationException("Expected the drawing surface to have focus before Ctrl+Z.");
@@ -682,16 +689,59 @@ function Native-MenuFromKeyboard([int]$OwnerControl, [uint32]$Item, [string]$Cap
     throw "Did not reach the verified keyboard menu command $Caption."
 }
 function Replace-EditorText([IntPtr]$Field, [string]$Text) {
-    $point = [PaperroomHighlightGui]::ControlPoint($window, $process.Id, $Field, 'Edit')
+    $editorClass = if ($Field -eq (Control $window 104)) { 'RICHEDIT50W' } else { 'Edit' }
+    $point = [PaperroomHighlightGui]::ControlPoint($window, $process.Id, $Field, $editorClass)
     [PaperroomHighlightGui]::MouseAction($window, $process.Id, $Field, $point, 0)
     $null = Wait-For 'clicked editor received focus before replacement' {
         [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field)
     }
-    [void][PaperroomHighlightGui]::Send($Field, 0x00B1, [IntPtr]::Zero, [IntPtr](-1))
-    [PaperroomHighlightGui]::TapKey($window, $process.Id, 0x08)
+    if ($editorClass -eq 'RICHEDIT50W') {
+        $before = [PaperroomHighlightGui]::Read($Field)
+        $expectedEnd = $before.Replace("`r`n", "`r").Length
+        $terminalEol = $before.EndsWith("`n") -or $before.EndsWith("`r")
+        $beforeSpan = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+        try {
+            [PaperroomHighlightGui]::SelectAllEditorText($window, $process.Id, $Field)
+            $null = Wait-For "Ctrl+A selected the entire editor (0..$expectedEnd)" {
+                $span = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+                $end = $span -shr 16
+                # Ctrl+A may include RichEdit's final paragraph marker even without a visible trailing newline.
+                [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field) -and
+                    ($span -band 0xffff) -eq 0 -and
+                    ($end -eq $expectedEnd -or $end -eq ($expectedEnd + 1))
+            }
+        } catch {
+            $observedSpan = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+            $hasFocus = [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field)
+            Write-Warning ("RichEdit selection: field={0}; focus={1}; before={2}..{3}; after={4}..{5}; expected=0..{6}; text units={7}; terminal line break={8}" -f
+                $Field, $hasFocus, ($beforeSpan -band 0xffff), ($beforeSpan -shr 16),
+                ($observedSpan -band 0xffff), ($observedSpan -shr 16), $expectedEnd, $before.Length, $terminalEol)
+            throw
+        }
+        [PaperroomHighlightGui]::TapKey($window, $process.Id, 0x08)
+        $null = Wait-For 'physical Backspace cleared the editor before typing' {
+            [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field) -and
+                [PaperroomHighlightGui]::Read($Field).Length -eq 0
+        }
+        Write-Host "Verified native Ctrl+A selection and empty editor before replacement."
+    } else {
+        [void][PaperroomHighlightGui]::Send($Field, 0x00B1, [IntPtr]::Zero, [IntPtr](-1))
+        [PaperroomHighlightGui]::TapKey($window, $process.Id, 0x08)
+    }
     if ($Text.Length -gt 0) { [PaperroomHighlightGui]::TypeEditorText($window, $process.Id, $Field, $Text) }
     $expected = $Text.Replace("`n", "`r`n")
-    $null = Wait-For 'physically entered replacement text' { [PaperroomHighlightGui]::Read($Field) -ceq $expected }
+    try {
+        $null = Wait-For 'physically entered replacement text' { [PaperroomHighlightGui]::Read($Field) -ceq $expected }
+    } catch {
+        $actual = [PaperroomHighlightGui]::Read($Field)
+        $selection = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero)
+        $focused = [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field)
+        $actualHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($actual)))
+        $expectedHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($expected)))
+        Write-Warning ("Replacement diagnostic: field={0}; focus={1}; selection={2}; actual length={3}; expected length={4}; actual SHA256={5}; expected SHA256={6}" -f
+            $Field,$focused,$selection,$actual.Length,$expected.Length,$actualHash,$expectedHash)
+        throw
+    }
 }
 function Open-Revision([int]$Index) {
     Native-Menu 113 22 '檢視與還原版本…'
@@ -720,7 +770,13 @@ with closing(sqlite3.connect(Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True, 
 function Native-File([uint32]$Item, [string]$Caption, [string]$Path, [string]$Status,
                      [switch]$AlreadyOpened, [string]$ExpectedError = '', [switch]$CanvasSave,
                      [string]$NextDialog = '', [string]$SaveName = '', [int]$NextDialogButton = 1) {
-    if (!$AlreadyOpened) { Native-Menu 109 $Item $Caption }
+    if (!$AlreadyOpened) {
+        if ($Item -eq 11 -and ($VaultHeadingOnly -or $ReceiptHistoryOnly)) {
+            Native-MenuFromKeyboard 109 $Item $Caption
+        } else {
+            Native-Menu 109 $Item $Caption
+        }
+    }
     $dialog = Wait-For "common file dialog for $Caption" { [PaperroomHighlightGui]::OwnedWindow($window, $process.Id, '#32770', $null, 1) }
     $defaultName = if ($SaveName) { $SaveName } elseif ($CanvasSave) { 'canvas.canvas' } else { switch ($Item) {
         3 { 'note.md' }

@@ -133,8 +133,8 @@ impl App {
                 return Err("正文編輯器未就緒，尚未插入連結。".into());
             }
             if append {
-                let text = read_text(self.widgets.body)?;
-                SendMessageW(self.widgets.body, EM_SETSEL, text.encode_utf16().count(), -1);
+                let text = self.mixed_editor.snapshot(self.widgets.body)?.body;
+                SendMessageW(self.widgets.body, EM_SETSEL, i32::MAX as usize, i32::MAX as isize);
                 if !text.is_empty() && !text.ends_with(['\r', '\n']) { link.insert_str(0, "\r\n"); }
             }
             self.replace_selection(&link);
@@ -194,7 +194,7 @@ impl App {
                 if !self.editor_ready {
                     return Err("編輯器尚未就緒，請重新開啟筆記。".into());
                 }
-                Some(read_text(self.widgets.body)?)
+                Some(self.mixed_editor.snapshot(self.widgets.body)?.body)
             } else {
                 None
             };
@@ -222,6 +222,10 @@ impl App {
             if !self.editor_ready {
                 return Err("編輯器尚未就緒，請重新開啟筆記。".into());
             }
+            let snapshot = self.mixed_editor.snapshot(self.widgets.body)?;
+            let (Some(start), Some(end)) = (snapshot.to_native(start), snapshot.to_native(end)) else {
+                return Err("標記落在圖片參照內，無法選取其中一部分。".into());
+            };
             SetFocus(self.widgets.body);
             SendMessageW(self.widgets.body, EM_SETSEL, start, end as isize);
             SendMessageW(self.widgets.body, EM_SCROLLCARET, 0, 0);

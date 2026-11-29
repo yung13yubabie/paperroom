@@ -33,29 +33,19 @@ impl App {
     unsafe fn find_in_note(&mut self, query: &str) -> Result<()> {
         unsafe {
             let Some(note) = &self.current else { return Ok(()); };
-            let mut caret = 0u32;
-            let body = if self.editing {
-                if !self.editor_ready {
-                    return Err("編輯器未正確載入。".into());
-                }
-                SendMessageW(self.widgets.body, EM_GETSEL, 0, (&mut caret as *mut u32) as LPARAM);
-                read_text(self.widgets.body)?
+            let (body, caret) = if self.editing {
+                if !self.editor_ready { return Err("編輯器未正確載入。".into()); }
+                let snapshot = self.mixed_editor.snapshot(self.widgets.body)?;
+                let caret = snapshot.to_source(mixed_note_editor::selection(self.widgets.body).end);
+                (snapshot.body, caret)
             } else {
-                editor_lines(&note.body)
+                (editor_lines(&note.body), 0)
             };
-            let Some((start, end)) = find_next(&body, query, caret as usize) else {
+            let Some((start, end)) = find_next(&body, query, caret) else {
                 label(self.widgets.status, "這篇筆記找不到完全相符的文字。");
                 return Ok(());
             };
-            if !self.editing {
-                self.toggle_edit();
-            }
-            if !self.editor_ready {
-                return Err("編輯器未正確載入。".into());
-            }
-            SetFocus(self.widgets.body);
-            SendMessageW(self.widgets.body, EM_SETSEL, start, end as LPARAM);
-            SendMessageW(self.widgets.body, EM_SCROLLCARET, 0, 0);
+            if !self.focus_source_selection(start, end)? { return Ok(()); }
             label(self.widgets.status, "已選取相符原文。再尋找一次可前往下一處。");
             Ok(())
         }
@@ -125,7 +115,7 @@ impl App {
             if !self.editor_ready {
                 return Err("編輯器未正確載入。".into());
             }
-            let body = editor_lines(&read_text(self.widgets.body)?);
+            let body = editor_lines(&self.mixed_editor.snapshot(self.widgets.body)?.body);
             Ok(Some((body, read_text(self.widgets.title)?)))
         }
     }

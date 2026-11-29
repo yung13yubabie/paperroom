@@ -1268,6 +1268,7 @@ impl App {
                 (30, "匯出工作區 HTML ZIP…"),
                 (31, "匯入 JSON Canvas ZIP…"),
                 (32, "預覽 Notion ZIP 關聯（唯讀）…"),
+                (44, "檢查 Heptabase All-Data ZIP（唯讀）…"),
                 (40, "匯入 Obsidian Bases 檢視…"),
                 (41, "匯入隨 Vault 來源變動的 Bases…"),
                 (42, "從同一 Vault 加入新 Markdown…"),
@@ -1288,6 +1289,17 @@ impl App {
             }
             if matches!(action,41|42) && (self.dirty || self.failed) {
                 self.show_error("請先儲存或處理目前編輯中的筆記，再核對 Vault 來源。".into());
+                return;
+            }
+            if action == 44 {
+                let result = (|| -> Result<()> {
+                    if let Some(path) = file_dialog(self.hwnd, "Heptabase ZIP\0*.zip\0\0", "zip", None)? {
+                        let report = crate::heptabase_preview::inspect_zip(&path)?;
+                        crate::dialog::show_text(self.hwnd, "Heptabase All-Data 檢查", &report.display())?;
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result { self.show_error(error); }
                 return;
             }
             if action == 32 {

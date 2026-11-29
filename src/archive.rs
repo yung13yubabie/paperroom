@@ -285,7 +285,7 @@ pub(crate) fn read_bounded(entry: impl Read, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn safe_archive_path(path: &str) -> bool {
+pub(crate) fn safe_archive_path(path: &str) -> bool {
     let parts = path.split('/');
     parts.clone().count() <= MAX_DEPTH && parts.clone().all(|part| {
         !matches!(part, "" | "." | ".." | "__MACOSX")

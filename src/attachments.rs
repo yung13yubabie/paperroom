@@ -307,7 +307,20 @@ impl Notebook {
             .ok_or("附件需要有效的檔名。")?;
         let kind = file_kind(path)?;
         let content = read_local_attachment_bytes(path)?;
-        if !has_expected_signature(kind, &content) {
+        self.insert_attachment(note, name, kind, &content)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn import_clipboard_image(&mut self, note: i64, pixels: &image::RgbaImage) -> Result<i64> {
+        let content = crate::note_clipboard_image::encode_png(pixels, MAX_FILE_BYTES)?;
+        self.insert_attachment(note, "剪貼簿圖片.png", "png", &content)
+    }
+
+    fn insert_attachment(&mut self, note: i64, name: &str, kind: &str, content: &[u8]) -> Result<i64> {
+        if content.len() > MAX_FILE_BYTES {
+            return Err("單一附件上限為 8 MiB。".into());
+        }
+        if !has_expected_signature(kind, content) {
             return Err("附件內容與選擇的檔案類型不符。".into());
         }
 
@@ -477,6 +490,38 @@ impl Notebook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_clipboard_image_dib_pixels_become_a_local_attachment_without_touching_the_note() -> Result<()> {
+        use crate::store::Notebook;
+        use std::path::Path;
+        let mut work = Notebook::open(Path::new(":memory:"), false)?;
+        let note = work.add(None, "標題", "既有內容")?;
+        let mut dib = vec![0u8; 44];
+        dib[..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+        dib[40..44].copy_from_slice(&[48, 70, 90, 0]);
+        let pixels = crate::board_image_dib::decode_clipboard_dib(&dib, false)?;
+        let id = work.import_clipboard_image(note, &pixels)?;
+        let bytes: Vec<u8> = work.connection.query_row(
+            "SELECT content FROM attachments WHERE id=?1 AND note_id=?2", (id, note), |r| r.get(0),
+        )?;
+        assert_eq!(crate::store::board_images::decode_image(&bytes)?.get_pixel(0, 0).0, [90, 70, 48, 255]);
+        let files = work.list_attachments(note)?;
+        assert_eq!((files[0].name.as_str(), files[0].kind.as_str()), ("剪貼簿圖片.png", "png"));
+        let body: String = work.connection.query_row("SELECT body FROM notes WHERE id=?1", [note], |r| r.get(0))?;
+        assert_eq!(body, "既有內容");
+        for _ in 1..16 { work.import_clipboard_image(note, &pixels)?; }
+        assert!(work.import_clipboard_image(note, &pixels).is_err());
+        assert_eq!(work.list_attachments(note)?.len(), 16);
+        work.trash(note)?;
+        assert!(work.import_clipboard_image(note, &pixels).is_err());
+        assert!(work.import_clipboard_image(i64::MAX, &pixels).is_err());
+        Ok(())
+    }
 
     #[test]
     fn searches_legacy_and_recent_anchors_in_the_correct_note_after_reopen() -> Result<()> {

@@ -467,6 +467,7 @@ unsafe fn start() -> Result<()> {
             lpfnWndProc: Some(dispatch),
             hInstance: module,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hIcon: LoadIconW(module, 101usize as *const u16),
             lpszClassName: class.as_ptr(),
             ..std::mem::zeroed()
         };
@@ -748,7 +749,7 @@ impl App {
                 );
             };
             let w = &self.widgets;
-            place(w.brand, 22, 24, 140, 49);
+            place(w.brand, 65, 24, 97, 49);
             place(w.files, 166, 33, 76, 34);
             place(w.search, 20, 87, 224, 30);
             place(w.new, 20, 130, 224, 38);
@@ -914,6 +915,7 @@ impl App {
     }
 
     unsafe fn present(&mut self) {
+        self.extras.release_hidden_board_thumbnails();
         unsafe {
             if !self.extras.board || self.extras.workspace.is_some() {
                 self.cancel_board_shape_drag();
@@ -1917,6 +1919,24 @@ impl App {
                 b'S' => {
                     self.flush(true);
                 }
+                b'V' if msg.hwnd == self.widgets.body && self.editing &&
+                    self.extras.workspace.is_none() && !self.extras.board &&
+                    GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_MENU as i32) >= 0 => {
+                    let Some(note) = self.current.as_ref().filter(|note| note.row.trash_root.is_none())
+                        .map(|note| note.row.id) else { return false };
+                    // Keep normal text paste and avoid decoding a held key repeatedly.
+                    let Some(png) = board_image_ui::note_clipboard_image_format() else { return false };
+                    if (msg.lParam & (1 << 30)) != 0 { return true; }
+                    match board_image_ui::note_clipboard_pixels(self.hwnd, png) {
+                        Ok(None) => return false,
+                        Ok(Some(pixels)) => self.mutate(|app| {
+                            app.notebook.import_clipboard_image(note, &pixels)?;
+                            label(app.widgets.status, "圖片已保存為這篇筆記的附件。");
+                            Ok(())
+                        }),
+                        Err(error) => self.show_error(error),
+                    }
+                }
                 b'E' => self.toggle_edit(),
                 b'Z' if msg.hwnd == self.hwnd && matches!(self.extras.workspace, Some(WorkspaceView::Canvas(_))) => {
                     if let Err(error) = self.undo_canvas() { self.show_error(error); }
@@ -2682,6 +2702,11 @@ impl App {
                 ..rect
             };
             FillRect(dc, &side, self.brushes[1]);
+            let brand_icon = GetClassLongPtrW(self.hwnd, GCLP_HICON) as HICON;
+            if !brand_icon.is_null() {
+                DrawIconEx(dc, self.scaled(22), self.scaled(30), brand_icon,
+                    self.scaled(33), self.scaled(33), 0, null_mut(), DI_NORMAL);
+            }
             side.left = divider;
             side.right = divider + 1;
             fill(dc, &side, LINE);
@@ -2922,6 +2947,24 @@ impl App {
             DeleteObject(set_brush);
             DeleteObject(pen);
             let mut target = r;
+            if matches!(draw.CtlID as u16, FILES | BOARD) {
+                let id = draw.CtlID as u16;
+                let label = text(draw.hwndItem);
+                let old_font = SelectObject(draw.hDC, self.fonts[0]);
+                let mut measured: SIZE = std::mem::zeroed();
+                let utf16 = wide(&label);
+                let measured_ok = GetTextExtentPoint32W(draw.hDC, utf16.as_ptr(),
+                    (utf16.len() - 1) as i32, &mut measured) != 0;
+                SelectObject(draw.hDC, old_font);
+                if measured_ok && r.right - r.left >= measured.cx + self.scaled(30) {
+                    let glyph = self.scaled(15);
+                    let gap = self.scaled(7);
+                    let left = r.left + (r.right - r.left - measured.cx - glyph - gap) / 2;
+                    let top = r.top + (r.bottom - r.top - glyph) / 2;
+                    draw_launch_glyph(draw.hDC, id, left, top, glyph, foreground);
+                    target.left += glyph + gap;
+                }
+            }
             draw_text(
                 draw.hDC,
                 self.fonts[0],
@@ -2931,10 +2974,43 @@ impl App {
                 DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
             if draw.itemState & ODS_FOCUS != 0 {
-                InflateRect(&mut target, -self.scaled(3), -self.scaled(3));
-                DrawFocusRect(draw.hDC, &target);
+                let mut focus = r;
+                InflateRect(&mut focus, -self.scaled(3), -self.scaled(3));
+                DrawFocusRect(draw.hDC, &focus);
             }
         }
+    }
+}
+
+// Icons are supplementary: the native button keeps its visible and accessible label.
+unsafe fn draw_launch_glyph(dc: HDC, id: u16, left: i32, top: i32, size: i32, tone: u32) {
+    unsafe {
+        let stroke = CreatePen(PS_SOLID, (size / 10).max(1), tone);
+        if stroke.is_null() { return; }
+        let old = SelectObject(dc, stroke);
+        if !old.is_null() {
+            let mut cursor: POINT = std::mem::zeroed();
+            MoveToEx(dc, left, top, &mut cursor);
+            let line = |path: &[(i32, i32)]| {
+                let at = |(x, y): (i32, i32)| (left + x * size / 16, top + y * size / 16);
+                let (x, y) = at(path[0]);
+                MoveToEx(dc, x, y, null_mut());
+                for &point in &path[1..] {
+                    let (x, y) = at(point);
+                    LineTo(dc, x, y);
+                }
+            };
+            if id == FILES {
+                line(&[(1, 13), (1, 4), (6, 4), (8, 6), (15, 6), (15, 13), (1, 13)]);
+            } else {
+                line(&[(1, 3), (15, 3), (15, 13), (1, 13), (1, 3)]);
+                line(&[(6, 3), (6, 13)]);
+                line(&[(10, 3), (10, 13)]);
+            }
+            MoveToEx(dc, cursor.x, cursor.y, null_mut());
+            SelectObject(dc, old);
+        }
+        DeleteObject(stroke);
     }
 }
 

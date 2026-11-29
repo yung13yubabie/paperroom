@@ -7,6 +7,8 @@ mod heptabase_preview;
 #[cfg(any(windows, test))]
 mod board_image_dib;
 #[cfg(any(windows, test))]
+mod note_clipboard_image;
+#[cfg(any(windows, test))]
 mod canvas;
 #[cfg(any(windows, test))]
 mod canvas_projection;

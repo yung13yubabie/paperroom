@@ -8,7 +8,19 @@ fn main() {
     let target = env::var("TARGET").expect("Cargo target");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     let script = out.join("paperroom-version.rc");
-    fs::write(&script, version_resource()).expect("write Windows version resource");
+    println!("cargo:rerun-if-changed=assets/paperroom.ico");
+    let icon = out.join("paperroom.ico");
+    fs::copy(
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo project directory"))
+            .join("assets/paperroom.ico"),
+        &icon,
+    )
+    .expect("copy Windows icon resource");
+    fs::write(
+        &script,
+        format!("101 ICON \"paperroom.ico\"\n{}", version_resource()),
+    )
+    .expect("write Windows version and icon resources");
 
     let (mut compiler, object) = if let Some(arch) = target.strip_suffix("-pc-windows-gnu") {
         let object = out.join("paperroom-version.o");
@@ -32,6 +44,7 @@ fn main() {
         panic!("Windows version resource compilation is unsupported for {target}");
     };
 
+    compiler.current_dir(&out);
     let status = compiler
         .status()
         .unwrap_or_else(|error| panic!("could not run {compiler:?}: {error}"));

@@ -705,10 +705,10 @@ function Replace-EditorText([IntPtr]$Field, [string]$Text) {
             $null = Wait-For "Ctrl+A selected the entire editor (0..$expectedEnd)" {
                 $span = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
                 $end = $span -shr 16
-                # Ctrl+A may include the final paragraph marker of a newline-terminated note.
+                # Ctrl+A may include RichEdit's final paragraph marker even without a visible trailing newline.
                 [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field) -and
                     ($span -band 0xffff) -eq 0 -and
-                    ($end -eq $expectedEnd -or ($terminalEol -and $end -eq ($expectedEnd + 1)))
+                    ($end -eq $expectedEnd -or $end -eq ($expectedEnd + 1))
             }
         } catch {
             $observedSpan = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
@@ -770,7 +770,13 @@ with closing(sqlite3.connect(Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True, 
 function Native-File([uint32]$Item, [string]$Caption, [string]$Path, [string]$Status,
                      [switch]$AlreadyOpened, [string]$ExpectedError = '', [switch]$CanvasSave,
                      [string]$NextDialog = '', [string]$SaveName = '', [int]$NextDialogButton = 1) {
-    if (!$AlreadyOpened) { Native-Menu 109 $Item $Caption }
+    if (!$AlreadyOpened) {
+        if ($Item -eq 11 -and ($VaultHeadingOnly -or $ReceiptHistoryOnly)) {
+            Native-MenuFromKeyboard 109 $Item $Caption
+        } else {
+            Native-Menu 109 $Item $Caption
+        }
+    }
     $dialog = Wait-For "common file dialog for $Caption" { [PaperroomHighlightGui]::OwnedWindow($window, $process.Id, '#32770', $null, 1) }
     $defaultName = if ($SaveName) { $SaveName } elseif ($CanvasSave) { 'canvas.canvas' } else { switch ($Item) {
         3 { 'note.md' }

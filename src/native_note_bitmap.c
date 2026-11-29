@@ -3,6 +3,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <ole2.h>
+#include <richedit.h>
 #include <richole.h>
 #include <string.h>
 

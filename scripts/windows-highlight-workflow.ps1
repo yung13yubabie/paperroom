@@ -144,7 +144,7 @@ public static class PaperroomHighlightGui {
         GetWindowTextW(hwnd, text, text.Capacity);
         return text.ToString();
     }
-    private static string Kind(IntPtr hwnd) {
+    public static string Kind(IntPtr hwnd) {
         var text = new StringBuilder(128);
         GetClassNameW(hwnd, text, text.Capacity);
         return text.ToString();

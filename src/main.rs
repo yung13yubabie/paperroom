@@ -3,6 +3,8 @@
 #[cfg(any(windows, test))]
 mod archive;
 #[cfg(any(windows, test))]
+mod heptabase_preview;
+#[cfg(any(windows, test))]
 mod board_image_dib;
 #[cfg(any(windows, test))]
 mod canvas;

@@ -871,7 +871,7 @@ impl App {
                     let mut point = POINT { x, y };
                     ClientToScreen(self.hwnd, &mut point);
                     match popup(self.hwnd, self.widgets.links, Some(point), &[
-                        (1, "編輯文字方塊…"), (2, "移除文字方塊…"),
+                        (1, "編輯文字方塊…"), popup_ui::DIVIDER, (2, "移除文字方塊…"),
                     ]) {
                         1 => self.open_board_object(&o),
                         2 => self.confirm_remove_board_text(board, &o),

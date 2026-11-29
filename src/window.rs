@@ -1,4 +1,7 @@
 use crate::archive;
+
+#[path = "popup_ui.rs"]
+mod popup_ui;
 use crate::reading_layout as reading;
 
 #[path = "typed_property_ui.rs"]
@@ -2083,39 +2086,7 @@ unsafe fn set_rtf(hwnd: HWND, value: &str) {
 }
 
 unsafe fn popup(hwnd: HWND, anchor: HWND, point: Option<POINT>, items: &[(usize, &str)]) -> usize {
-    unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return 0;
-        }
-        for (id, title) in items {
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                *id,
-                wide(&title.replace('&', "&&")).as_ptr(),
-            );
-        }
-        let pt = point.unwrap_or_else(|| {
-            let mut r: RECT = std::mem::zeroed();
-            GetWindowRect(anchor, &mut r);
-            POINT {
-                x: r.left,
-                y: r.bottom + 3,
-            }
-        });
-        let selection = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            0,
-            hwnd,
-            null(),
-        );
-        DestroyMenu(menu);
-        selection as usize
-    }
+    unsafe { popup_ui::show(hwnd, anchor, point, items) }
 }
 
 unsafe fn file_dialog(
@@ -2717,7 +2688,7 @@ impl App {
         unsafe {
             let board = self.board_id();
             let mut items = vec![
-                (1, "移出白板"), (2, "與另一張卡片連線…"), (3, "移除連線…"), (4, "設定分區…"),
+                (2, "與另一張卡片連線…"), (4, "設定分區…"),
             ];
             if self.notebook.is_pdf_excerpt(id)? {
                 items.push((5, "開啟 PDF 摘錄來源"));
@@ -2734,6 +2705,7 @@ impl App {
             items.push((8,"查看這張卡片的其他白板位置…"));
             items.push((9,"定位連線另一端…"));
             items.push((10,"在集合中定位這張卡片…"));
+            items.extend([popup_ui::DIVIDER, (3, "移除連線…"), (1, "移出白板")]);
             let action = popup(self.hwnd, null_mut(), Some(point), &items);
             if action == 10 { return self.show_card_collections(&origin); }
             if action == 8 { return self.show_other_card_locations(origin); }

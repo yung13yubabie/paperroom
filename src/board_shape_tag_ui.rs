@@ -148,7 +148,7 @@ impl App {
             let board = self.board_id();
             match popup(self.hwnd, null_mut(), Some(point), &[
                 (1, "移動或調整這個形狀…"),
-                (2, "移除這個形狀…"),
+                popup_ui::DIVIDER, (2, "移除這個形狀…"),
             ]) {
                 1 => self.edit_board_shape(board, shape),
                 2 => self.confirm_remove_board_shape(board, shape),

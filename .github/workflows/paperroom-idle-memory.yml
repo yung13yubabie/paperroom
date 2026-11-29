@@ -28,10 +28,12 @@ jobs:
           cargo +1.100.0 build --target x86_64-pc-windows-msvc --release --locked
           if ($LASTEXITCODE -ne 0) { throw 'Paperroom build failed' }
       - name: Sample startup and idle without interacting
+        id: idle
         shell: pwsh
         run: |
           ./scripts/windows-idle-memory.ps1 -Exe ./target/x86_64-pc-windows-msvc/release/paperroom.exe -OutputDirectory (Join-Path $env:RUNNER_TEMP 'paperroom-idle')
       - name: Upload only measurement evidence
+        if: ${{ !cancelled() && (steps.idle.outcome == 'success' || steps.idle.outcome == 'failure') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: paperroom-native-idle-measurement

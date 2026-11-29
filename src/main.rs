@@ -32,6 +32,10 @@ mod pdf_render;
 mod about_notices;
 #[cfg(windows)]
 mod dialog;
+#[cfg(any(windows, test))]
+mod reading_layout;
+#[cfg(any(windows, test))]
+mod navigation_motion_palette;
 #[cfg(windows)]
 mod window;
 

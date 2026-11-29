@@ -1,4 +1,4 @@
-# Windows desktop session and PowerShell 7 required. Use a trusted portable paperroom.exe.
+# Windows desktop session, PowerShell 7, and Python 3 with sqlite3 required. Use a trusted portable paperroom.exe.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Exe,
@@ -132,45 +132,73 @@ function Measure-Idle([string]$Name, [string]$Folder) {
     }
 }
 $summary = [Collections.Generic.List[object]]::new()
-$clean = New-Case 'clean-portable'
-$summary.Add((Measure-Idle 'clean-portable' $clean))
-# Populate a separate synthetic workspace through the real native app, with no user files.
-$seed = New-Case 'synthetic-source'
-$process = Start-Case $seed
+$complete = $false
 try {
-    $deadline = [DateTime]::UtcNow.AddSeconds(30)
-    while ((Get-Editor $process) -eq [IntPtr]::Zero) {
-        if ([DateTime]::UtcNow -gt $deadline) { throw 'Synthetic editor did not open.' }
-        Start-Sleep -Milliseconds 100
-    }
-    $window = $process.MainWindowHandle
-    for ($i = 1; $i -le 24; $i++) {
-        $title = "Synthetic idle QA note $i"
-        $null = [PaperroomIdleWin32]::Send($window, 273, [IntPtr]110, [IntPtr]::Zero)
-        $editor = Get-Editor $process
-        $null = [PaperroomIdleWin32]::Set($editor, 12, [IntPtr]::Zero, $title)
-        $status = [PaperroomIdleWin32]::GetDlgItem($window, 116)
-        # These stable native controls are also exercised by scripts/windows-storage.ps1.
-        if ((Read-Control $editor) -cne $title -or (Read-Control $status) -cne '有尚未儲存的修改…') { throw "Synthetic title $i was not committed to the editor." }
-        $deadline = [DateTime]::UtcNow.AddSeconds(10)
-        while ((Read-Control $status) -cne '已儲存至此電腦') {
-            if ([DateTime]::UtcNow -gt $deadline) { throw "Synthetic title $i was not saved." }
+    $clean = New-Case 'clean-portable'
+    $summary.Add((Measure-Idle 'clean-portable' $clean))
+    # Populate a separate synthetic workspace through the real native app, with no user files.
+    $seed = New-Case 'synthetic-source'
+    $process = Start-Case $seed
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while ((Get-Editor $process) -eq [IntPtr]::Zero) {
+            if ([DateTime]::UtcNow -gt $deadline) { throw 'Synthetic editor did not open.' }
             Start-Sleep -Milliseconds 100
         }
+        $window = $process.MainWindowHandle
+        for ($i = 1; $i -le 24; $i++) {
+            $title = "Synthetic idle QA note $i"
+            # WM_COMMAND / NEW (108), not EDIT (110), which toggles the current note.
+            $null = [PaperroomIdleWin32]::Send($window, 273, [IntPtr]108, [IntPtr]::Zero)
+            $editor = Get-Editor $process
+            if ((Read-Control $editor) -cne '未命名筆記') { throw "NEW did not open a separate editable note for fixture row $i." }
+            $null = [PaperroomIdleWin32]::Set($editor, 12, [IntPtr]::Zero, $title)
+            $status = [PaperroomIdleWin32]::GetDlgItem($window, 116)
+            # These stable native controls are also exercised by scripts/windows-storage.ps1.
+            if ((Read-Control $editor) -cne $title -or (Read-Control $status) -cne '有尚未儲存的修改…') { throw "Synthetic title $i was not committed to the editor." }
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            while ((Read-Control $status) -cne '已儲存至此電腦') {
+                if ([DateTime]::UtcNow -gt $deadline) { throw "Synthetic title $i was not saved." }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    } finally { Stop-Case $process -RequireNormal }
+    $seedData = Join-Path $seed 'bin/paperroom-data'
+    foreach ($leaf in 'notes.sqlite3-wal','notes.sqlite3-shm') {
+        if (Test-Path -LiteralPath (Join-Path $seedData $leaf)) {
+            throw "The source workspace left behind $leaf after closing. Don't take a potentially inconsistent DB-only snapshot."
+        }
     }
-} finally { Stop-Case $process -RequireNormal }
-$seedData = Join-Path $seed 'bin/paperroom-data'
-foreach ($leaf in 'notes.sqlite3-wal','notes.sqlite3-shm') {
-    if (Test-Path -LiteralPath (Join-Path $seedData $leaf)) {
-        throw "The source workspace left behind $leaf after closing. Don't take a potentially inconsistent DB-only snapshot."
-    }
+    $copied = New-Case 'copied-workspace'
+    Copy-Item -LiteralPath $seedData -Destination (Join-Path $copied 'bin/paperroom-data') -Recurse
+    $copiedDb = Join-Path $copied 'bin/paperroom-data/notes.sqlite3'
+    $fixtureVerifier = @'
+from pathlib import Path
+from contextlib import closing
+import sqlite3
+import sys
+
+path = Path(sys.argv[1]).resolve()
+with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as con:
+    assert con.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    rows = con.execute(
+        "SELECT title, parent, trash_root FROM notes WHERE title LIKE ?",
+        ("Synthetic idle QA note %",),
+    ).fetchall()
+expected = [(f"Synthetic idle QA note {i}", None, None) for i in range(1, 25)]
+assert sorted(rows) == sorted(expected), (len(rows), len(expected))
+print("Verified 24 distinct root notes in copied workspace.")
+'@
+    $fixtureVerifier | python - $copiedDb
+    if ($LASTEXITCODE -ne 0) { throw 'Copied fixture did not contain all 24 native notes.' }
+    $summary.Add((Measure-Idle 'copied-workspace' $copied))
+    $complete = $true
+} finally {
+    [pscustomobject]@{
+        Sha256 = $hash; WindowsVersion = [Environment]::OSVersion.VersionString
+        SampleIntervalSeconds = $IntervalSeconds
+        Complete = $complete
+        Runs = $summary.ToArray()
+        Caveat = 'Diagnostic only. Repeat and compare the same host and fixture conditions before drawing a leak conclusion.'
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'summary.json') -Encoding utf8
 }
-$copied = New-Case 'copied-workspace'
-Copy-Item -LiteralPath $seedData -Destination (Join-Path $copied 'bin/paperroom-data') -Recurse
-$summary.Add((Measure-Idle 'copied-workspace' $copied))
-[pscustomobject]@{
-    Sha256 = $hash; WindowsVersion = [Environment]::OSVersion.VersionString
-    SampleIntervalSeconds = $IntervalSeconds
-    Runs = $summary.ToArray()
-    Caveat = 'Diagnostic only. Repeat and compare the same host and fixture conditions before drawing a leak conclusion.'
-} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'summary.json') -Encoding utf8

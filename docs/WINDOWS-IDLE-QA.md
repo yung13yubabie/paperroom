@@ -1,5 +1,5 @@
 # Paperroom startup and idle memory diagnosis
-Use PowerShell 7 in a Windows user desktop. Run the same script with the exact reported EXE and with the new candidate, separately, on the same host. Close other Paperroom instances, don't interact with the sampled windows, and use the same Windows session, DPI, window state, power mode, and background workload for both. If reproducible only on the original user's workspace, first reproduce on a user-made copy; this script intentionally uses only synthetic notes. Don't run against the live user workspace.
+Use PowerShell 7 and Python 3 (standard sqlite3 module) in a Windows user desktop. Run the same script with the exact reported EXE and with the new candidate, separately, on the same host. Close other Paperroom instances, don't interact with the sampled windows, and use the same Windows session, DPI, window state, power mode, and background workload for both. If reproducible only on the original user's workspace, first reproduce on a user-made copy; this script intentionally uses only synthetic notes. Don't run against the live user workspace.
 
 ```powershell
 pwsh -NoProfile -File ./scripts/windows-idle-memory.ps1 -Exe ./Paperroom.exe -OutputDirectory ./idle-candidate

@@ -1,0 +1,50 @@
+name: Paperroom native mixed note paste
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/paperroom-native-note-paste.yml'
+      - 'scripts/windows-note-image-paste.ps1'
+      - 'src/window.rs'
+      - 'src/note_clipboard_image.rs'
+      - 'src/note_highlight_ui.rs'
+      - 'src/markdown.rs'
+      - 'src/attachments.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clipboard:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build exact Windows head
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust install failed' }
+          cargo +1.100.0 build --target x86_64-pc-windows-msvc --release --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
+      - name: Native paste, mixed preview, save and reopen
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/paperroom.exe').Path
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          $evidence = Join-Path $env:RUNNER_TEMP 'paperroom-clipboard'
+          pwsh -NoProfile -STA -File scripts/windows-note-image-paste.ps1 -Exe $exe -ExeSha256 $hash -EvidenceDirectory $evidence -RequireDraftPreview
+          if ($LASTEXITCODE -ne 0) { throw 'Native clipboard and visual verification failed' }
+      - name: Retain synthetic visual evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: paperroom-native-clipboard-evidence
+          path: |
+            ${{ runner.temp }}/paperroom-clipboard/*.png
+            ${{ runner.temp }}/paperroom-clipboard/result.json
+          if-no-files-found: warn

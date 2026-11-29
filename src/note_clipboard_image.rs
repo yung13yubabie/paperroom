@@ -48,6 +48,40 @@ pub(crate) fn encode_png(pixels: &RgbaImage, limit: usize) -> Result<Vec<u8>> {
     Ok(output.bytes)
 }
 
+pub(crate) const LOCAL_PREFIX: &str = "paperroom-attachment:";
+#[cfg(windows)]
+pub(crate) const MAX_INLINE_IMAGES: usize = 6;
+
+pub(crate) fn local_image_id(target: &str) -> Option<&str> {
+    target.strip_prefix(LOCAL_PREFIX).filter(|token| {
+        token.len() == 64 && token.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    })
+}
+
+pub(crate) fn attachment_filename(token: &str) -> String {
+    format!("貼上圖片-{token}.png")
+}
+
+pub(crate) fn rtf_bitmap(bytes: &[u8]) -> Result<String> {
+    use std::fmt::Write as _;
+    let source = crate::store::board_images::decode_image(bytes)?;
+    let source = if source.width() > 360 || source.height() > 320 {
+        image::DynamicImage::ImageRgba8(source).thumbnail(360, 320).into_rgba8()
+    } else { source };
+    let png = encode_png(&source, 768 * 1024)?;
+    let mut out = format!(
+        "{{\\pict\\pngblip\\picw{}\\pich{}\\picwgoal{}\\pichgoal{} ",
+        source.width(), source.height(), source.width() * 15, source.height() * 15,
+    );
+    // Only encode our own canonical image bytes; no untrusted RTF crosses this boundary.
+    for row in png.chunks(64) {
+        for byte in row { write!(out, "{byte:02x}")?; }
+        out.push('\n');
+    }
+    out.push('}');
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

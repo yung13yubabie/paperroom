@@ -3524,7 +3524,37 @@ mod tests {
             let mut mixed = mixed_note_editor::MixedEditor::default();
             let editor = widgets.body;
             assert_eq!(GetDlgItem(host, i32::from(BODY)), editor);
-            assert!(mixed.load(editor, &db.note(id).unwrap().unwrap(), &db));
+            if !mixed.load(editor, &db.note(id).unwrap().unwrap(), &db) {
+                let describe = |label, expected: &str, read: Result<String>| match read {
+                    Ok(actual) => {
+                        let wanted: Vec<_> = expected.encode_utf16().collect();
+                        let observed: Vec<_> = actual.encode_utf16().collect();
+                        let first = wanted.iter().zip(&observed).position(|(a, b)| a != b)
+                            .or_else(|| (wanted.len() != observed.len()).then_some(wanted.len().min(observed.len())));
+                        eprintln!(
+                            "{label}: expected UTF-16 length {}, observed {}, first difference {:?}, expected unit {:?}, observed unit {:?}",
+                            wanted.len(), observed.len(), first,
+                            first.and_then(|i| wanted.get(i)), first.and_then(|i| observed.get(i)),
+                        );
+                    }
+                    Err(error) => eprintln!("{label}: snapshot failed: {error}"),
+                };
+                describe("combined", manuscript, mixed.snapshot(editor).map(|s| s.body));
+                for (label, value) in [
+                    ("ASCII", "Original test"),
+                    ("ASCII with terminal CRLF", "Original test\r\n"),
+                    ("Traditional Chinese", "原稿"),
+                    ("supplementary character", "a📝z"),
+                    ("internal CRLF", "line one\r\nline two"),
+                    ("literal prefix", "{\\rtf1 plain}"),
+                ] {
+                    let fixture = db.add(None, label, value).unwrap();
+                    let accepted = mixed.load(editor, &db.note(fixture).unwrap().unwrap(), &db);
+                    eprintln!("{label}: load accepted = {accepted}");
+                    describe(label, value, mixed.snapshot(editor).map(|s| s.body));
+                }
+                panic!("Combined synthetic plain-text fixture did not load before any bitmap insertion.");
+            }
             let plain = mixed.snapshot(editor).unwrap();
             assert_eq!(plain.body, manuscript);
 

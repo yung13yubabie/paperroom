@@ -698,11 +698,22 @@ function Replace-EditorText([IntPtr]$Field, [string]$Text) {
     if ($editorClass -eq 'RICHEDIT50W') {
         $before = [PaperroomHighlightGui]::Read($Field)
         $expectedEnd = $before.Replace("`r`n", "`r").Length
-        [PaperroomHighlightGui]::SelectAllEditorText($window, $process.Id, $Field)
-        $null = Wait-For "Ctrl+A selected the entire editor (0..$expectedEnd)" {
-            $span = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
-            [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field) -and
-                ($span -band 0xffff) -eq 0 -and ($span -shr 16) -eq $expectedEnd
+        $beforeSpan = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+        try {
+            [PaperroomHighlightGui]::SelectAllEditorText($window, $process.Id, $Field)
+            $null = Wait-For "Ctrl+A selected the entire editor (0..$expectedEnd)" {
+                $span = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+                [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field) -and
+                    ($span -band 0xffff) -eq 0 -and ($span -shr 16) -eq $expectedEnd
+            }
+        } catch {
+            $observedSpan = [PaperroomHighlightGui]::Send($Field, 0x00B0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+            $hasFocus = [PaperroomHighlightGui]::EditorHasFocus($window, $process.Id, $Field)
+            $terminalEol = $before.EndsWith("`n") -or $before.EndsWith("`r")
+            Write-Warning ("RichEdit selection: field={0}; focus={1}; before={2}..{3}; after={4}..{5}; expected=0..{6}; text units={7}; terminal line break={8}" -f
+                $Field, $hasFocus, ($beforeSpan -band 0xffff), ($beforeSpan -shr 16),
+                ($observedSpan -band 0xffff), ($observedSpan -shr 16), $expectedEnd, $before.Length, $terminalEol)
+            throw
         }
         [PaperroomHighlightGui]::TapKey($window, $process.Id, 0x08)
         $null = Wait-For 'physical Backspace cleared the editor before typing' {

@@ -1,0 +1,36 @@
+{
+  "cardList": [
+    {"id":"card-shared","title":"同名卡","content":"{\"type\":\"doc\",\"content\":[{\"type\":\"heading\",\"attrs\":{\"level\":2},\"content\":[{\"type\":\"text\",\"text\":\"獨立正文甲\"}]},{\"type\":\"image\",\"attrs\":{\"fileId\":\"asset-a\"}},{\"type\":\"image\",\"attrs\":{\"fileId\":\"missing\"}}]}"},
+    {"id":"card-peer","title":"同名卡","content":"獨立正文乙"},
+    {"id":"card-third","title":"其他筆記","content":"第二白板的另一個端點"},
+    {"id":"card-unhandled","title":"有未知區塊","content":"{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"不可只保存前段\"}]},{\"type\":\"unknownBlock\"}]}"}
+  ],
+  "whiteBoardList": [
+    {"id":"board-a","name":"研究板"},
+    {"id":"board-b","name":"研究板"},
+    {"id":"board-trashed","name":"已刪除板","isTrashed":true}
+  ],
+  "cardInstances": [
+    {"id":"local-shared","whiteboardId":"board-a","cardId":"card-shared","x":10,"y":20,"width":232,"height":114},
+    {"id":"local-peer","whiteboardId":"board-a","cardId":"card-peer","x":280,"y":20,"width":232,"height":114},
+    {"id":"local-shared","whiteboardId":"board-b","cardId":"card-shared","x":40,"y":50,"width":232,"height":114},
+    {"id":"local-peer","whiteboardId":"board-b","cardId":"card-third","x":310,"y":60,"width":240,"height":114},
+    {"id":"gone","whiteboardId":"board-b","cardId":"absent-card","x":420,"y":90},
+    {"id":"skipped","whiteboardId":"board-a","cardId":"card-unhandled","x":520,"y":90}
+  ],
+  "textElements": [
+    {"id":"board-text","whiteboardId":"board-a","content":"合成白板文字","x":0,"y":150,"width":232,"height":114}
+  ],
+  "connections": [
+    {"id":"local-edge","whiteboardId":"board-a","beginId":"local-shared","endId":"local-peer"},
+    {"id":"local-edge","whiteboardId":"board-b","beginId":"local-shared","endId":"local-peer"},
+    {"id":"unresolved","whiteboardId":"board-b","beginId":"local-shared","endId":"board-text"},
+    {"id":"semantic-label","whiteboardId":"board-a","beginId":"local-peer","endId":"local-shared","description":"不能把這個標籤抹掉"}
+  ],
+  "files": [
+    {"id":"asset-a","name":"assets/圖.png"},
+    {"id":"unused","name":"圖.png"}
+  ],
+  "sections": [{"id":"unsupported-area","whiteboardId":"board-a"}],
+  "vendorExtension": {"keepInSource":true}
+}

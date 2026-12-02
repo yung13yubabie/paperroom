@@ -30,6 +30,7 @@ param(
     [switch]$PdfHistoryTextOnly,
     [switch]$HistoryAttachmentExportOnly,
     [switch]$WorkspaceRestoreOnly,
+    [switch]$HeptabaseIsolatedImportOnly,
     [switch]$WorkspacePdfSearchOnly,
     [switch]$VaultDeepBacklinksOnly,
     [switch]$BasesDescendingOnly
@@ -732,7 +733,7 @@ function Native-File([uint32]$Item, [string]$Caption, [string]$Path, [string]$St
     } }
     $original = [PaperroomHighlightGui]::Cursor()
     $point = $original
-    $saving = $SaveName -or $CanvasSave -or $Item -notin 1, 2, 9, 11, 20, 31, 37, 38, 39, 40, 41
+    $saving = $SaveName -or $CanvasSave -or $Item -notin 1, 2, 9, 11, 20, 31, 37, 38, 39, 40, 41, 45
     # Quoting an explicit save filename prevents a file filter from adding an extension.
     $typed = if ($saving) { '"' + $Path + '"' } else { $Path }
     try {
@@ -1479,6 +1480,10 @@ $process = $null
 $window = [IntPtr]::Zero
 $previewFailures = [Collections.Generic.List[string]]::new()
 try {
+    if ($HeptabaseIsolatedImportOnly) {
+        . (Join-Path $PSScriptRoot 'windows-heptabase-isolated-import.ps1')
+        return
+    }
     if ($WorkspaceRestoreOnly) {
         . (Join-Path $PSScriptRoot 'windows-workspace-restore35.ps1')
         return

@@ -1269,6 +1269,7 @@ impl App {
                 (31, "匯入 JSON Canvas ZIP…"),
                 (32, "預覽 Notion ZIP 關聯（唯讀）…"),
                 (44, "檢查 Heptabase All-Data ZIP（唯讀）…"),
+                (45, "匯入 Heptabase All-Data ZIP 到獨立備份…"),
                 (40, "匯入 Obsidian Bases 檢視…"),
                 (41, "匯入隨 Vault 來源變動的 Bases…"),
                 (42, "從同一 Vault 加入新 Markdown…"),
@@ -1296,6 +1297,28 @@ impl App {
                     if let Some(path) = file_dialog(self.hwnd, "Heptabase ZIP\0*.zip\0\0", "zip", None)? {
                         let report = crate::heptabase_preview::inspect_zip(&path)?;
                         crate::dialog::show_text(self.hwnd, "Heptabase All-Data 檢查", &report.display())?;
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result { self.show_error(error); }
+                return;
+            }
+            if action == 45 {
+                let result = (|| -> Result<()> {
+                    let Some(source) = file_dialog(self.hwnd, "Heptabase ZIP\0*.zip\0\0", "zip", None)? else {
+                        return Ok(());
+                    };
+                    let import = crate::store::heptabase_import::ImportSession::open(&source)?;
+                    if !crate::dialog::preview_decision(
+                        self.hwnd, "Heptabase 隔離匯入", import.report(), "另存備份", "取消",
+                    )? {
+                        return Ok(());
+                    }
+                    if let Some(target) = file_dialog(
+                        self.hwnd, "紙間備份\0*.sqlite3\0\0", "sqlite3", Some("heptabase-import.sqlite3"),
+                    )? {
+                        import.save_new(&target)?;
+                        label(self.widgets.status, "已另存 Heptabase 隔離備份，可從檔案選單還原。");
                     }
                     Ok(())
                 })();

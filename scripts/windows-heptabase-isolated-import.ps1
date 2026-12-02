@@ -19,11 +19,21 @@ with zipfile.ZipFile(invalid, "x") as out:
 '@ | python -B - $sourceZip $invalidZip $fixture
 if ($LASTEXITCODE -ne 0) { throw 'Synthetic ZIP setup failed.' }
 
+function Get-OpenImportFileHash([string]$Path) {
+    # Match SQLite's shared handles without closing or checkpointing the live database.
+    $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+    try {
+        return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
+    } finally {
+        $stream.Dispose()
+    }
+}
 $process = Start-Notebook $live
 $window = $process.MainWindowHandle
-$initial = Get-FileHash -LiteralPath $liveDb
+$initial = Get-OpenImportFileHash $liveDb
 $activeWal = "$liveDb-wal"
-$wal = Get-FileHash -LiteralPath $activeWal
+$wal = Get-OpenImportFileHash $activeWal
 $sourceHash = (Get-FileHash -LiteralPath $sourceZip).Hash.ToLowerInvariant()
 $menu = '匯入 Heptabase All-Data ZIP 到獨立備份…'
 $success = '已另存 Heptabase 隔離備份，可從檔案選單還原。'
@@ -44,8 +54,8 @@ $preview = Open-HeptabaseCandidate
 Finish-Revision $preview 1
 Native-File 45 $menu $isolatedBackup $success -AlreadyOpened -SaveName 'heptabase-import.sqlite3'
 
-if ((Get-FileHash -LiteralPath $liveDb).Hash -cne $initial.Hash -or
-    (Get-FileHash -LiteralPath $activeWal).Hash -cne $wal.Hash -or
+if ((Get-OpenImportFileHash $liveDb) -cne $initial -or
+    (Get-OpenImportFileHash $activeWal) -cne $wal -or
     (Get-FileHash -LiteralPath $sourceZip).Hash.ToLowerInvariant() -cne $sourceHash) {
     throw 'Import changed the live database, its journal or the source ZIP.'
 }

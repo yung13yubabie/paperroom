@@ -1237,6 +1237,7 @@ impl App {
                 (3, "匯出目前筆記為 Markdown…"),
                 (4, "備份工作區…"),
                 (43, "從備份另開可攜工作區…"),
+                (45, "匯入 Heptabase All-Data ZIP 到獨立備份…"),
                 (5, "開啟資料所在資料夾"),
                 (6, "匯入 Obsidian Markdown 資料夾…"),
                 (7, "開啟今日筆記"),
@@ -1296,6 +1297,28 @@ impl App {
                     if let Some(path) = file_dialog(self.hwnd, "Heptabase ZIP\0*.zip\0\0", "zip", None)? {
                         let report = crate::heptabase_preview::inspect_zip(&path)?;
                         crate::dialog::show_text(self.hwnd, "Heptabase All-Data 檢查", &report.display())?;
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result { self.show_error(error); }
+                return;
+            }
+            if action == 45 {
+                let result = (|| -> Result<()> {
+                    let Some(source) = file_dialog(self.hwnd, "Heptabase ZIP\0*.zip\0\0", "zip", None)? else {
+                        return Ok(());
+                    };
+                    let import = crate::store::heptabase_import::ImportSession::open(&source)?;
+                    if !crate::dialog::preview_decision(
+                        self.hwnd, "Heptabase 隔離匯入", import.report(), "另存備份", "取消",
+                    )? {
+                        return Ok(());
+                    }
+                    if let Some(target) = file_dialog(
+                        self.hwnd, "紙間備份\0*.sqlite3\0\0", "sqlite3", Some("heptabase-import.sqlite3"),
+                    )? {
+                        import.save_new(&target)?;
+                        label(self.widgets.status, "已另存 Heptabase 隔離備份，可從檔案選單還原。");
                     }
                     Ok(())
                 })();

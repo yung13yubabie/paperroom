@@ -123,6 +123,8 @@ pub(crate) mod tasks;
 pub(crate) mod board_images;
 #[path = "board_bundle.rs"]
 mod board_bundle;
+#[path = "heptabase_import.rs"]
+pub(crate) mod heptabase_import;
 #[path = "heptabase_boards.rs"]
 mod heptabase_boards;
 #[path = "obsidian_base.rs"]

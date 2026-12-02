@@ -57,6 +57,10 @@ impl Report {
 }
 
 pub(crate) fn inspect_zip(path: &Path) -> Result<Report> {
+    with_locked_zip(path, |file, length| inspect_source(file, length))
+}
+
+pub(crate) fn with_locked_zip<T>(path: &Path, read: impl FnOnce(&std::fs::File, u64) -> Result<T>) -> Result<T> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -75,11 +79,11 @@ pub(crate) fn inspect_zip(path: &Path) -> Result<Report> {
     if !before.is_file() {
         return Err("請選擇一般的 ZIP 檔案。".into());
     }
-    let report = inspect_source(&file, before.len())?;
+    let result = read(&file, before.len())?;
     if !unchanged(&before, &file.metadata()?)? {
         return Err("檢查時 ZIP 已變更，請等候匯出或同步完成後重試。".into());
     }
-    Ok(report)
+    Ok(result)
 }
 
 fn unchanged(before: &Metadata, after: &Metadata) -> io::Result<bool> {
@@ -120,6 +124,11 @@ impl<R: Seek> Seek for ReadBudget<R> {
 }
 
 fn inspect_source<R: Read + Seek>(source: R, length: u64) -> Result<Report> {
+    let (_, contents) = read_all_data(source, length)?;
+    inspect_json(&contents)
+}
+
+pub(crate) fn read_all_data<R: Read + Seek>(source: R, length: u64) -> Result<(String, Vec<u8>)> {
     if length > MAX_PREVIEW_ZIP_BYTES {
         return Err("ZIP 超過 2 GiB 的唯讀檢查上限。".into());
     }
@@ -159,6 +168,7 @@ fn inspect_source<R: Read + Seek>(source: R, length: u64) -> Result<Report> {
     }
     drop(archive);
     let entry = selected.ok_or("這個 ZIP 找不到 All-Data.json。不會進一步開啟內嵌 ZIP。")?;
+    let name = entry.name()?.into_owned();
     let json_len = entry.size();
     source.seek(SeekFrom::Start(entry.header_start()))?;
     let local = zip::unstable::format::blocks::ZipLocalEntryBlock::parse(&mut source)?;
@@ -172,7 +182,7 @@ fn inspect_source<R: Read + Seek>(source: R, length: u64) -> Result<Report> {
     if contents.len() as u64 != json_len {
         return Err("All-Data.json 的解壓縮長度與 ZIP 目錄不一致。".into());
     }
-    inspect_json(&contents)
+    Ok((name, contents))
 }
 
 struct Directory {
@@ -366,15 +376,16 @@ fn inspect_snapshot(snapshot: &[u8]) -> Result<Report> {
 // Unknown fields and card bodies are syntax-checked and skipped, never shown or interpreted.
 enum Scalar { Text(Option<String>), Trashed(Option<bool>) }
 type Record = BTreeMap<String, Scalar>;
-struct Fields(Record);
-impl<'de> Deserialize<'de> for Fields {
+struct Fields<const IMPORT: bool>(Record);
+impl<'de, const IMPORT: bool> Deserialize<'de> for Fields<IMPORT> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct RecordVisitor;
-        impl<'de> Visitor<'de> for RecordVisitor {
-            type Value = Fields;
+        struct RecordVisitor<const IMPORT: bool>;
+        impl<'de, const IMPORT: bool> Visitor<'de> for RecordVisitor<IMPORT> {
+            type Value = Fields<IMPORT>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("record object") }
-            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Fields, M::Error> {
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Fields<IMPORT>, M::Error> {
                 let mut fields = BTreeMap::new();
+                let mut extra = BTreeSet::new();
                 while let Some(key) = map.next_key::<String>()? {
                     if FIELD_NAMES.contains(&key.as_str()) {
                         if fields.contains_key(&key) {
@@ -387,24 +398,31 @@ impl<'de> Deserialize<'de> for Fields {
                         };
                         fields.insert(key, value);
                     } else {
+                        if IMPORT && matches!(key.as_str(),
+                            "title" | "name" | "content" | "x" | "y" | "width" | "height" |
+                            "description" | "color" | "arrow" | "beginArrow" | "endArrow")
+                            && !extra.insert(key)
+                        {
+                            return Err(de::Error::custom("duplicate import field"));
+                        }
                         map.next_value::<IgnoredAny>()?;
                     }
                 }
                 Ok(Fields(fields))
             }
         }
-        d.deserialize_map(RecordVisitor)
+        d.deserialize_map(RecordVisitor::<IMPORT>)
     }
 }
 
-struct BoundedRecords(Vec<Fields>);
-impl<'de> Deserialize<'de> for BoundedRecords {
+struct BoundedRecords<const IMPORT: bool>(Vec<Fields<IMPORT>>);
+impl<'de, const IMPORT: bool> Deserialize<'de> for BoundedRecords<IMPORT> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct RecordsVisitor;
-        impl<'de> Visitor<'de> for RecordsVisitor {
-            type Value = BoundedRecords;
+        struct RecordsVisitor<const IMPORT: bool>;
+        impl<'de, const IMPORT: bool> Visitor<'de> for RecordsVisitor<IMPORT> {
+            type Value = BoundedRecords<IMPORT>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("record array") }
-            fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> std::result::Result<BoundedRecords, S::Error> {
+            fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> std::result::Result<BoundedRecords<IMPORT>, S::Error> {
                 let mut records = Vec::new();
                 while let Some(record) = seq.next_element()? {
                     if records.len() == MAX_RECORDS {
@@ -415,22 +433,22 @@ impl<'de> Deserialize<'de> for BoundedRecords {
                 Ok(BoundedRecords(records))
             }
         }
-        d.deserialize_seq(RecordsVisitor)
+        d.deserialize_seq(RecordsVisitor::<IMPORT>)
     }
 }
 
 #[derive(Default)]
-struct Lists {
-    by_name: BTreeMap<String, Vec<Fields>>,
+struct Lists<const IMPORT: bool> {
+    by_name: BTreeMap<String, Vec<Fields<IMPORT>>>,
     unknown_top_level: usize,
 }
-impl<'de> Deserialize<'de> for Lists {
+impl<'de, const IMPORT: bool> Deserialize<'de> for Lists<IMPORT> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct ListsVisitor;
-        impl<'de> Visitor<'de> for ListsVisitor {
-            type Value = Lists;
+        struct ListsVisitor<const IMPORT: bool>;
+        impl<'de, const IMPORT: bool> Visitor<'de> for ListsVisitor<IMPORT> {
+            type Value = Lists<IMPORT>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("All-Data object") }
-            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Lists, M::Error> {
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Lists<IMPORT>, M::Error> {
                 let mut lists = Lists::default();
                 let mut total = 0;
                 while let Some(key) = map.next_key::<String>()? {
@@ -438,7 +456,7 @@ impl<'de> Deserialize<'de> for Lists {
                         if lists.by_name.contains_key(&key) {
                             return Err(de::Error::custom("duplicate collection"));
                         }
-                        let BoundedRecords(records) = map.next_value()?;
+                        let BoundedRecords(records) = map.next_value::<BoundedRecords<IMPORT>>()?;
                         total += records.len();
                         if total > MAX_RECORDS {
                             return Err(de::Error::custom("too many records"));
@@ -452,7 +470,7 @@ impl<'de> Deserialize<'de> for Lists {
                 Ok(lists)
             }
         }
-        d.deserialize_map(ListsVisitor)
+        d.deserialize_map(ListsVisitor::<IMPORT>)
     }
 }
 
@@ -465,7 +483,7 @@ fn id<'a>(record: &'a Record, field: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("All-Data.json 含有無效或缺少的來源欄位：{field}。").into())
 }
 
-fn index(records: &[Fields]) -> Result<BTreeSet<&str>> {
+fn index<const IMPORT: bool>(records: &[Fields<IMPORT>]) -> Result<BTreeSet<&str>> {
     let mut unique = BTreeSet::new();
     for Fields(record) in records {
         if !unique.insert(id(record, "id")?) {
@@ -476,7 +494,15 @@ fn index(records: &[Fields]) -> Result<BTreeSet<&str>> {
 }
 
 fn inspect_json(bytes: &[u8]) -> Result<Report> {
-    let lists = serde_json::from_slice::<Lists>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+    inspect_json_for::<false>(bytes)
+}
+
+pub(crate) fn validate_import_json(bytes: &[u8]) -> Result<()> {
+    inspect_json_for::<true>(bytes).map(|_| ())
+}
+
+fn inspect_json_for<const IMPORT: bool>(bytes: &[u8]) -> Result<Report> {
+    let lists = serde_json::from_slice::<Lists<IMPORT>>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
         .map_err(|_| "無法讀取 All-Data.json：JSON 無效、集合型別不符、已知欄位重複，或超過 50,000 筆。")?;
     if ["cardList", "whiteBoardList", "cardInstances"].iter().any(|name| !lists.by_name.contains_key(*name)) {
         return Err("不支援此 All-Data.json 結構：缺少卡片、白板或卡片位置集合。".into());
